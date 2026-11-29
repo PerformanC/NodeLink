@@ -2590,6 +2590,7 @@ class StreamAudioResource extends BaseAudioResource {
     } else {
       this._createOutputPipeline(
         pcmStream,
+        pcmStream !== stream,
         nodelink as unknown as NodeLink,
         initialFilters,
         volume,
@@ -2812,6 +2813,7 @@ class StreamAudioResource extends BaseAudioResource {
 
   _createOutputPipeline(
     pcmStream: Transform,
+    ownsPcmBuffers: boolean,
     nodelink: NodeLink,
     initialFilters: FiltersState,
     volume: number,
@@ -2838,8 +2840,8 @@ class StreamAudioResource extends BaseAudioResource {
       type: 's16le',
       volume,
       enableAGC,
-      /* INFO: This pipeline consumes each PCM frame once; lookahead stores samples, not frame references. */
-      reuseInputBuffer: true,
+      /* INFO: Raw PCM can alias buffers owned by the input stream's caller. */
+      reuseInputBuffer: ownsPcmBuffers,
       lookaheadMs:
         processingMode === 'protected'
           ? 0

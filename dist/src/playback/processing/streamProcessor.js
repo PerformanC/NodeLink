@@ -2008,7 +2008,7 @@ class StreamAudioResource extends BaseAudioResource {
             this._createPCMOutputPipeline(pcmStream, volume, enableAGC, float32PCMOutput && mode === 'protected');
         }
         else {
-            this._createOutputPipeline(pcmStream, nodelink, initialFilters, volume, audioMixer, enableAGC, enableCrossfade, mode, preparedProtectedInterceptors);
+            this._createOutputPipeline(pcmStream, pcmStream !== stream, nodelink, initialFilters, volume, audioMixer, enableAGC, enableCrossfade, mode, preparedProtectedInterceptors);
         }
         this._setupEventHandlers(stream);
     }
@@ -2149,7 +2149,7 @@ class StreamAudioResource extends BaseAudioResource {
         });
         return output;
     }
-    _createOutputPipeline(pcmStream, nodelink, initialFilters, volume, audioMixer = null, enableAGC = true, enableCrossfade = false, processingMode = 'legacy', preparedProtectedInterceptors = []) {
+    _createOutputPipeline(pcmStream, ownsPcmBuffers, nodelink, initialFilters, volume, audioMixer = null, enableAGC = true, enableCrossfade = false, processingMode = 'legacy', preparedProtectedInterceptors = []) {
         const frameCounter = new PCMFrameCounter(AUDIO_CONFIG.sampleRate, AUDIO_CONFIG.channels, processingMode === 'protected' ? 'f32le' : 's16le');
         this.frameCounter = frameCounter; // Saves the reference to get the time later
         const filters = new FiltersManager(nodelink, initialFilters, {}, processingMode);
@@ -2157,8 +2157,8 @@ class StreamAudioResource extends BaseAudioResource {
             type: 's16le',
             volume,
             enableAGC,
-            /* INFO: This pipeline consumes each PCM frame once; lookahead stores samples, not frame references. */
-            reuseInputBuffer: true,
+            /* INFO: Raw PCM can alias buffers owned by the input stream's caller. */
+            reuseInputBuffer: ownsPcmBuffers,
             lookaheadMs: processingMode === 'protected'
                 ? 0
                 : nodelink.options.playback.audio?.lookaheadMs,
