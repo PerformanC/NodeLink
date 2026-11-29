@@ -54,6 +54,8 @@ export interface VolumeTransformerOptions extends TransformOptions {
   enableAGC?: boolean
   /** Lookahead duration in milliseconds for AGC. */
   lookaheadMs?: number
+  /** Allow lookahead to overwrite PCM buffers owned by this pipeline. */
+  reuseInputBuffer?: boolean
   /** Noise gate threshold in LUFS. */
   gateThresholdLUFS?: number
   /** Stream type (e.g., 's16le'). */

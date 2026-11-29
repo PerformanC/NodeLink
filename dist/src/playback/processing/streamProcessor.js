@@ -2157,6 +2157,8 @@ class StreamAudioResource extends BaseAudioResource {
             type: 's16le',
             volume,
             enableAGC,
+            /* INFO: This pipeline consumes each PCM frame once; lookahead stores samples, not frame references. */
+            reuseInputBuffer: true,
             lookaheadMs: processingMode === 'protected'
                 ? 0
                 : nodelink.options.playback.audio?.lookaheadMs,

@@ -19,6 +19,7 @@ export class VolumeTransformer extends Transform {
     sampleRate;
     channels;
     lookaheadSamples;
+    reuseInputBuffer;
     lookaheadBuffer;
     lookaheadIndex;
     lookaheadFull;
@@ -40,7 +41,7 @@ export class VolumeTransformer extends Transform {
      * @param options - Transformation options.
      */
     constructor(options = {}) {
-        const { volume = 1, fadeDurationMs = 1000, fadeCurve = DEFAULT_CURVE, sampleRate = 48000, channels = 2, limiterThreshold = 0.95, limiterSoftness = 0.4, enableAGC = true, lookaheadMs = 5, ...rest } = options;
+        const { volume = 1, fadeDurationMs = 1000, fadeCurve = DEFAULT_CURVE, sampleRate = 48000, channels = 2, limiterThreshold = 0.95, limiterSoftness = 0.4, enableAGC = true, lookaheadMs = 5, reuseInputBuffer = false, ...rest } = options;
         super({ highWaterMark: 3840, ...rest });
         this.sampleRate =
             Number.isFinite(sampleRate) && sampleRate > 0
@@ -53,6 +54,7 @@ export class VolumeTransformer extends Transform {
         this.lookaheadSamples =
             Math.max(0, Math.round((lookaheadMs / 1000) * this.sampleRate)) * this.channels;
         this.lookaheadBuffer = new Int16Array(this.lookaheadSamples);
+        this.reuseInputBuffer = reuseInputBuffer;
         this.lookaheadIndex = 0;
         this.lookaheadFull = false;
         const initialVolume = Number.isFinite(volume) ? volume : 1;
@@ -205,8 +207,13 @@ export class VolumeTransformer extends Transform {
         const gainStep = usableSamples > 1 ? (gainEnd - gainStart) / (usableSamples - 1) : 0;
         let gain = gainStart;
         if (this.lookaheadSamples > 0 && this.lookaheadBuffer) {
-            const outputBuffer = alignedBufferIfRequired(chunk.length);
-            const outputView = new Int16Array(outputBuffer.buffer, outputBuffer.byteOffset, usableSamples);
+            const reuseInput = this.reuseInputBuffer && view && chunk.length % 2 === 0;
+            const outputBuffer = reuseInput
+                ? chunk
+                : alignedBufferIfRequired(chunk.length);
+            const outputView = reuseInput
+                ? view
+                : new Int16Array(outputBuffer.buffer, outputBuffer.byteOffset, usableSamples);
             if (useBufferOps) {
                 for (let i = 0; i < usableSamples; i++) {
                     const rawSample = chunk.readInt16LE(i * 2);
