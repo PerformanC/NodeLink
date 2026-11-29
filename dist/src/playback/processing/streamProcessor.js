@@ -1483,7 +1483,8 @@ class FMP4ToAACStream extends Transform {
         if (mp4a.length < 28)
             return null;
         const channelCount = mp4a.readUInt16BE(16);
-        const sampleRate = mp4a.readUInt32BE(24) >> 16;
+        /* INFO: The MP4 sample rate is unsigned 16.16 fixed point. */
+        const sampleRate = mp4a.readUInt32BE(24) >>> 16;
         const sampleRates = [
             96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000,
             11025, 8000, 7350
