@@ -418,13 +418,16 @@ abstract class WebmBaseDemuxer extends Transform {
       this.skipUntil = null
     }
 
-    while (true) {
-      const currentData = this.ringBuffer.getContiguous(this.ringBuffer.length)
-      if (!currentData) break
-
+    /* INFO: Copy wrapped data once per chunk instead of once per tag. */
+    const currentData = this.ringBuffer.getContiguous(this.ringBuffer.length)
+    let consumed = 0
+    while (currentData && consumed < currentData.length) {
       let result: TagReadResult
       try {
-        result = this._readTag(currentData, 0)
+        result = this._readTag(
+          consumed === 0 ? currentData : currentData.subarray(consumed),
+          0
+        )
       } catch (err) {
         const error = err instanceof Error ? err : new Error(String(err))
         logger('error', 'WebmDemuxer', `Error in _readTag: ${error.message}`)
@@ -450,6 +453,7 @@ abstract class WebmBaseDemuxer extends Transform {
         webmOpusProfiler.skippedBytes += result.offset
         this.ringBuffer.skip(result.offset)
         this.processed += BigInt(result.offset)
+        consumed += result.offset
       } else {
         break
       }
