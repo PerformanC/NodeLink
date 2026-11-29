@@ -33,7 +33,7 @@ const resolveExecPath = () => {
     const distIndex = path.resolve(__dirname, '../index.js');
     if (fs.existsSync(distIndex))
         return distIndex;
-    return path.resolve(process.cwd(), 'src/index.ts');
+    return path.resolve(__dirname, '../index.ts');
 };
 const parseBool = (value) => {
     if (value === true)

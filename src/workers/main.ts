@@ -9,6 +9,7 @@ import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { pathToFileURL } from 'node:url'
 import v8 from 'node:v8'
 
+import { getUnsupportedProfilerAction } from '../bootstrap/runtime.ts'
 import { GatewayEvents } from '../constants.ts'
 import ConnectionManager from '../managers/connectionManager.ts'
 import CredentialManager from '../managers/credentialManager.ts'
@@ -519,6 +520,9 @@ const handleProfilerCommand = async (
   if (!action) {
     return { success: false, error: 'Missing profiler action' }
   }
+
+  const unsupported = getUnsupportedProfilerAction(action)
+  if (unsupported) return { success: false, error: unsupported }
 
   if (action === 'status') {
     const playersSummary = Array.from(players.values()).map((player) => {

@@ -15,6 +15,7 @@ import {
   Worker
 } from 'node:worker_threads'
 
+import { getUnsupportedProfilerAction } from '../bootstrap/runtime.ts'
 import type PluginManager from '../managers/pluginManager.ts'
 import type { PluginManagerContext } from '../managers/pluginManager.ts'
 import { migrateConfig } from '../modules/config/configMigration.ts'
@@ -1009,6 +1010,9 @@ if (isMainThread) {
     if (typeof action !== 'string' || action.length === 0) {
       return { success: false, error: 'Missing profiler action' }
     }
+
+    const unsupported = getUnsupportedProfilerAction(action, true)
+    if (unsupported) return { success: false, error: unsupported }
 
     if (action === 'status') {
       const sourceManagerDebug = nodelink.sources

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { encodeTrack, logger } from '../utils.js';
 /**
  * Mapping between file extensions and the stream types returned by the local
@@ -526,21 +527,30 @@ export default class LocalSource {
         const extension = path.extname(filePath).slice(1).toLowerCase();
         const metadata = this.getTrackMetadata(decodedTrack);
         const streamType = metadata?.streamType ?? this.detectLocalAudioType(filePath, extension);
-        if ((additionalData?.startTime ?? 0) > 0 && decodedTrack.isSeekable) {
+        const startTime = additionalData?.startTime ?? 0;
+        const seeking = startTime > 0 && decodedTrack.isSeekable;
+        let offset = 0;
+        if (seeking) {
             const info = this.readFileInfo(filePath);
             const bitsPerSecond = (typeof info.bitrateKbps === 'number' ? info.bitrateKbps : 128) * 1000;
-            const offset = info.durationMs > 0
-                ? Math.floor((bitsPerSecond * (additionalData?.startTime ?? 0)) / 8000)
-                : 0;
-            const stream = fs.createReadStream(filePath, { start: offset });
-            stream.once('close', () => stream.emit('finishBuffering'));
-            return { stream, type: streamType };
+            if (info.durationMs > 0) {
+                offset = Math.floor((bitsPerSecond * startTime) / 8000);
+            }
         }
-        const stream = fs.createReadStream(filePath);
+        let stream;
+        if (typeof Bun !== 'undefined' && Number.isSafeInteger(offset)) {
+            const file = Bun.file(filePath);
+            stream = Readable.fromWeb((offset ? file.slice(offset) : file).stream());
+        }
+        else {
+            stream = fs.createReadStream(filePath, { start: offset });
+        }
         stream.once('close', () => stream.emit('finishBuffering'));
-        stream.on('error', (error) => {
-            logger('error', 'Sources', `Local stream error: ${error.message}`);
-        });
+        if (!seeking) {
+            stream.on('error', (error) => {
+                logger('error', 'Sources', `Local stream error: ${error.message}`);
+            });
+        }
         return { stream, type: streamType };
     }
 }

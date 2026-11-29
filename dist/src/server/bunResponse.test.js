@@ -1,6 +1,28 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BunResponseShim } from './bunResponse.js';
+test('BunResponseShim snapshots only the supplied end buffer range', async () => {
+    let response;
+    const shim = new BunResponseShim({
+        resolve: (value) => {
+            response = value;
+        }
+    });
+    const bytes = Buffer.from([42, 0, 255, 128, 42]);
+    shim.writeHead(206, {
+        'Content-Type': 'application/octet-stream',
+        'Set-Cookie': ['a=1', 'b=2']
+    });
+    await new Promise((resolve) => {
+        shim.end(bytes.subarray(1, -1), resolve);
+        bytes.fill(0);
+    });
+    assert.ok(response);
+    assert.equal(response.status, 206);
+    assert.equal(response.headers.get('content-type'), 'application/octet-stream');
+    assert.deepEqual(response.headers.getSetCookie(), ['a=1', 'b=2']);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from([0, 255, 128]));
+});
 test('BunResponseShim copies written chunks before acknowledging the write', async () => {
     let response;
     const shim = new BunResponseShim({

@@ -2223,57 +2223,6 @@ async function makeRequest(
 
   const localAddress = finalNodeLink?.routePlanner?.getIP?.() ?? undefined
 
-  if (
-    typeof Bun !== 'undefined' &&
-    !streamOnly &&
-    !body &&
-    !localAddress &&
-    !options.network?.proxy &&
-    !options.shouldFollowRedirect &&
-    (method === 'GET' || method === 'HEAD')
-  ) {
-    let t: ReturnType<typeof setTimeout> | null = null
-    try {
-      const ac = new AbortController()
-      t = timeout ? setTimeout(() => ac.abort(), timeout) : null
-      const res = await fetch(urlString, {
-        method,
-        headers: customHeaders as never,
-        signal: ac.signal
-      })
-      if (t) {
-        clearTimeout(t)
-        t = null
-      }
-      if (method === 'HEAD' || res.status === 204 || res.status === 304) {
-        return {
-          statusCode: res.status,
-          headers: Object.fromEntries(res.headers),
-          body: ''
-        }
-      }
-      const buf = await res.arrayBuffer()
-      if (buf.byteLength > maxResponseBodyBytes)
-        throw new Error('body too large')
-      const text = Buffer.from(buf).toString()
-      const ct = res.headers.get('content-type') ?? ''
-      if (text.length > 65536) {
-        await new Promise((resolve) => setImmediate(resolve))
-      }
-      const out =
-        ct.includes('application/json') && text ? JSON.parse(text) : text
-      return {
-        statusCode: res.status,
-        headers: Object.fromEntries(res.headers),
-        body: out
-      }
-    } catch (e) {
-      if (t) clearTimeout(t)
-      const msg = (e as Error).message
-      if (msg === 'body too large' || e instanceof SyntaxError) throw e as Error
-    }
-  }
-
   try {
     const url = new URL(urlString)
     if (http2FailedHosts.has(url.host)) {
@@ -2510,13 +2459,19 @@ async function makeRequest(
               req.on('end', releaseStream)
               req.on('error', releaseStream)
               req.on('close', releaseStream)
-              return resolve({ statusCode, headers, stream: req })
+              return resolve({
+                statusCode,
+                headers,
+                stream: req,
+                finalUrl: urlString
+              })
             }
             releaseStream()
             return resolve({
               statusCode,
               headers,
-              body: options.responseType === 'buffer' ? Buffer.alloc(0) : ''
+              body: options.responseType === 'buffer' ? Buffer.alloc(0) : '',
+              finalUrl: urlString
             })
           }
 
@@ -2538,7 +2493,12 @@ async function makeRequest(
             responseStream.on('end', releaseStream)
             responseStream.on('error', releaseStream)
             responseStream.on('close', releaseStream)
-            return resolve({ statusCode, headers, stream: responseStream })
+            return resolve({
+              statusCode,
+              headers,
+              stream: responseStream,
+              finalUrl: urlString
+            })
           }
 
           try {
@@ -2554,7 +2514,17 @@ async function makeRequest(
               }
               chunks.push(bufferChunk)
             }
-            const text = Buffer.concat(chunks).toString()
+            const responseBuffer = Buffer.concat(chunks)
+            if (options.responseType === 'buffer') {
+              return resolve({
+                statusCode,
+                headers,
+                body: responseBuffer,
+                finalUrl: urlString
+              })
+            }
+
+            const text = responseBuffer.toString()
             const contentTypeHeader = headers['content-type']
             const contentType = Array.isArray(contentTypeHeader)
               ? contentTypeHeader[0]
@@ -2604,7 +2574,8 @@ async function makeRequest(
             resolve({
               statusCode,
               headers,
-              body: responseBody
+              body: responseBody,
+              finalUrl: urlString
             })
           } catch (err) {
             resolve({

@@ -1,21 +1,22 @@
 import assert from 'node:assert/strict'
+import type { EventEmitter } from 'node:events'
 import type http from 'node:http'
 import type { AddressInfo, Socket } from 'node:net'
 import test from 'node:test'
-import WebSocketServer from '@performanc/pwsl-server'
 
 import requestHandler from '../api/index.ts'
 import type NodelinkServer from '../index.ts'
 import AdmissionManager from '../managers/admissionManager.ts'
 import type { AdmissionConfig } from '../typings/admission/admission.types.ts'
 import { createHttpServer } from './httpServer.ts'
+import { createWebSocketServer } from './wsRouter.ts'
 
 const PASSWORD = 'test-password'
 
 interface Harness {
   url: string
   restUrl: string
-  socketBus: WebSocketServer
+  socketBus: EventEmitter
   close: () => Promise<void>
 }
 
@@ -30,7 +31,7 @@ async function startServer(config: Partial<AdmissionConfig>): Promise<Harness> {
     { options } as unknown as ConstructorParameters<typeof AdmissionManager>[0],
     config
   )
-  const socketBus = new WebSocketServer()
+  const socketBus = createWebSocketServer()
   const context = {
     options,
     admissionManager: admission,

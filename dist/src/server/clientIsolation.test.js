@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import WebSocketServer from '@performanc/pwsl-server';
 import requestHandler from '../api/index.js';
 import AdmissionManager from '../managers/admissionManager.js';
 import { createHttpServer } from './httpServer.js';
+import { createWebSocketServer } from './wsRouter.js';
 const PASSWORD = 'test-password';
 async function startServer(config) {
     const options = {
@@ -13,7 +13,7 @@ async function startServer(config) {
         api: {}
     };
     const admission = new AdmissionManager({ options }, config);
-    const socketBus = new WebSocketServer();
+    const socketBus = createWebSocketServer();
     const context = {
         options,
         admissionManager: admission,

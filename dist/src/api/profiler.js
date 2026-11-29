@@ -3,6 +3,7 @@ import fsPromises from 'node:fs/promises';
 import inspector from 'node:inspector';
 import os from 'node:os';
 import v8 from 'node:v8';
+import { getUnsupportedProfilerAction } from '../bootstrap/runtime.js';
 import { isLoopbackRequest } from '../utils/clientAddress.js';
 import { sendErrorResponse, sendResponse } from '../utils.js';
 const { NODELINK_PROFILER_DIR: profilerDirectoryEnv } = process.env;
@@ -459,6 +460,9 @@ function inspectorPost(session, method, params) {
  * @returns Serialized master command result.
  */
 async function runMasterProfilerCommand(action, payload) {
+    const unsupported = getUnsupportedProfilerAction(action);
+    if (unsupported)
+        return { success: false, error: unsupported };
     if (action === 'status') {
         return {
             success: true,

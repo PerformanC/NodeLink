@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { Readable } from 'node:stream';
 import { isLoopbackRequest } from '../utils/clientAddress.js';
 import { logger, parseClient, verifyDiscordID } from '../utils.js';
 import { BunResponseShim } from './bunResponse.js';
@@ -11,14 +12,29 @@ const LIVE_PATH_RE = /^\/v4\/websocket\/youtube\/live\/([^/]+)\/?$/;
 export class BunSocketWrapper extends EventEmitter {
     ws;
     remoteAddress;
+    initialFrames;
     /**
      * Creates a new BunSocketWrapper
      * @param ws - Bun ServerWebSocket instance
+     * @param deferInitialFrames - Send the first frames after the upgrade callback.
      */
-    constructor(ws) {
+    constructor(ws, deferInitialFrames = false) {
         super();
         this.ws = ws;
         this.remoteAddress = ws?.data?.remoteAddress || 'unknown';
+        if (deferInitialFrames) {
+            const frames = [];
+            this.initialFrames = frames;
+            setTimeout(() => {
+                this.initialFrames = undefined;
+                if (ws.readyState !== WebSocket.OPEN)
+                    return;
+                for (const frame of frames) {
+                    if (!this.send(frame))
+                        break;
+                }
+            }, 1);
+        }
     }
     /**
      * Sends data through the WebSocket connection
@@ -27,6 +43,10 @@ export class BunSocketWrapper extends EventEmitter {
      * @public
      */
     send(data) {
+        if (this.initialFrames) {
+            this.initialFrames.push(typeof data === 'string' ? data : Buffer.from(data));
+            return true;
+        }
         try {
             const r = this.ws.send(data);
             return r !== 0;
@@ -74,7 +94,11 @@ export class BunSocketWrapper extends EventEmitter {
      * @public
      */
     terminate() {
-        this.ws.close(1000, 'Terminated');
+        this.ws.terminate();
+    }
+    /** @internal */
+    destroy() {
+        this.terminate();
     }
     /**
      * Internal handler for received messages
@@ -334,73 +358,19 @@ export function createBunServer(context, getRequestHandler) {
                 });
             }
             return new Promise((resolve) => {
-                const data = [];
-                const end = [];
-                const err = [];
-                let triggered = false;
-                const emitEnd = () => {
-                    for (const f of end)
-                        try {
-                            f();
-                        }
-                        catch { }
-                };
-                const trigger = () => {
-                    if (triggered)
-                        return;
-                    triggered = true;
-                    const len = Number(req.headers.get('content-length'));
-                    const hasBody = (Number.isFinite(len) && len > 0) ||
-                        !!req.headers.get('transfer-encoding');
-                    if (!hasBody || !req.body) {
-                        queueMicrotask(emitEnd);
-                        return;
-                    }
-                    req
-                        .arrayBuffer()
-                        .then((buf) => {
-                        if (buf.byteLength) {
-                            const chunk = Buffer.from(buf);
-                            for (const f of data)
-                                try {
-                                    f(chunk);
-                                }
-                                catch { }
-                        }
-                        emitEnd();
-                    })
-                        .catch((e) => {
-                        const er = e instanceof Error ? e : new Error(String(e));
-                        if (err.length)
-                            for (const f of err)
-                                try {
-                                    f(er);
-                                }
-                                catch { }
-                        else
-                            logger('debug', 'Server', `Bun request body read failed: ${er.message}`);
-                        emitEnd();
-                    });
-                };
-                const reqShim = {
+                /* INFO: Let the shared handler receive chunks and cancel reads with the same stream methods as IncomingMessage. */
+                const body = req.body
+                    ? Readable.fromWeb(req.body, { signal: req.signal })
+                    : Readable.from([]);
+                body.on('error', (error) => {
+                    logger('debug', 'Server', `Bun request body read failed: ${error.message}`);
+                });
+                const reqShim = Object.assign(body, {
                     method: req.method,
                     url: url.pathname + url.search,
                     headers: Object.fromEntries(req.headers),
-                    socket: { remoteAddress: server.requestIP(req)?.address },
-                    on: (ev, cb) => {
-                        if (ev === 'data') {
-                            data.push(cb);
-                            trigger();
-                        }
-                        else if (ev === 'end') {
-                            end.push(cb);
-                            trigger();
-                        }
-                        else if (ev === 'error') {
-                            err.push(cb);
-                        }
-                    }
-                };
+                    socket: { remoteAddress: server.requestIP(req)?.address }
+                });
                 const resShim = new BunResponseShim({
                     resolve,
                     // Long-lived audio streams must not be cut by Bun's idle timeout.
@@ -412,8 +382,14 @@ export function createBunServer(context, getRequestHandler) {
                     if (!resShim.writableEnded && !resShim.destroyed)
                         resShim.destroy();
                 }, { once: true });
-                void getRequestHandler()
-                    .then((handler) => handler(context, reqShim, resShim))
+                void Promise.resolve()
+                    .then(async () => {
+                    context.pluginManager.callHook('onRESTRequest', reqShim, resShim);
+                    if (resShim.writableEnded)
+                        return;
+                    const handler = await getRequestHandler();
+                    await handler(context, reqShim, resShim);
+                })
                     .catch((error) => {
                     logger('error', 'Server', `Failed to handle Bun request: ${error.message}`);
                     if (!resShim._status || resShim._status < 400) {
@@ -427,6 +403,8 @@ export function createBunServer(context, getRequestHandler) {
             sendPings: true,
             idleTimeout: 120,
             maxPayloadLength: 1024 * 1024 * 16,
+            /* INFO: Disconnect slow clients when Bun would start dropping ordered events. */
+            closeOnBackpressureLimit: true,
             data: {},
             open(ws) {
                 if (!ws.data) {
@@ -436,7 +414,8 @@ export function createBunServer(context, getRequestHandler) {
                     catch { }
                     return;
                 }
-                const wrapper = new BunSocketWrapper(ws);
+                /* INFO: Flush initial gateway frames after Bun writes the HTTP upgrade response. */
+                const wrapper = new BunSocketWrapper(ws, ws.data.pathname === '/v4/websocket');
                 ws.data.wrapper = wrapper;
                 const { clientInfo, sessionId, reqHeaders, pathname, eventName, routeId } = ws.data;
                 const reqShim = {
@@ -471,18 +450,15 @@ export function createBunServer(context, getRequestHandler) {
                 }
                 wrapper._handleClose(code, reason);
             },
-            // `error` is documented in Bun.serve docs but missing from
-            // bun-types@1.3.14 typings; cast keeps runtime behaviour while
-            // satisfying the type checker.
-            ...{
-                error(ws, err) {
-                    logger('error', 'WebSocket', `Bun WebSocket error from ${ws.data?.remoteAddress || 'unknown'}: ${err.message}`);
-                    const wrapper = ws.data?.wrapper;
-                    if (wrapper && wrapper.listenerCount('error') > 0) {
-                        try {
-                            wrapper.emit('error', err);
-                        }
-                        catch { }
+            error(error, ws) {
+                logger('error', 'WebSocket', `Bun WebSocket error from ${ws.data?.remoteAddress || 'unknown'}: ${error.message}`);
+                const wrapper = ws.data?.wrapper;
+                if (wrapper && wrapper.listenerCount('error') > 0) {
+                    try {
+                        wrapper.emit('error', error);
+                    }
+                    catch (listenerError) {
+                        logger('error', 'WebSocket', `WebSocket error listener failed: ${String(listenerError)}`);
                     }
                 }
             }

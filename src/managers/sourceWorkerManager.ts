@@ -135,13 +135,13 @@ interface SourceWorkerEnv {
 const resolvePlaybackExecPath = () => {
   const distIndex = path.resolve(__dirname, '../index.js')
   if (fs.existsSync(distIndex)) return distIndex
-  return path.resolve(process.cwd(), 'src/index.ts')
+  return path.resolve(__dirname, '../index.ts')
 }
 
 const resolveSourceExecPath = () => {
   const distSourceWorker = path.resolve(__dirname, '../workers/source.js')
   if (fs.existsSync(distSourceWorker)) return distSourceWorker
-  return path.resolve(process.cwd(), 'src/workers/source.ts')
+  return path.resolve(__dirname, '../workers/source.ts')
 }
 
 const parseBool = (value: unknown): boolean => {

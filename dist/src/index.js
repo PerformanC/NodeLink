@@ -1,7 +1,6 @@
 import cluster from 'node:cluster';
 import { EventEmitter } from 'node:events';
 import process from 'node:process';
-import WebSocketServer from '@performanc/pwsl-server';
 import { checkPostUpdateNotice, checkUpdates, printStartupBanner, printSupportGuidelines } from './bootstrap/branding.js';
 import { broadcastWorkerFailure, setupClusterWorkerSocket } from './bootstrap/cluster.js';
 import { loadBootstrapConfig } from './bootstrap/config.js';
@@ -21,7 +20,7 @@ import { cleanupBunServer, createBunServer } from './server/bunServer.js';
 import { createHttpServer, listenHttpServer } from './server/httpServer.js';
 import { getConnectionManagerClass, getCredentialManagerClass, getLyricsManagerClass, getMeaningManagerClass, getPlayerManagerClass, getRequestHandler, getSourcesManagerClass, getSourceWorkerManagerClass, getTrackCacheManagerClass, getWorkerManagerClass } from './server/loaders.js';
 import { startHeartbeat, startServerMonitor, stopHeartbeat, stopServerMonitor } from './server/serverMonitor.js';
-import { cleanupWebSocketServer, setupWebSocketEvents } from './server/wsRouter.js';
+import { cleanupWebSocketServer, createWebSocketServer, setupWebSocketEvents } from './server/wsRouter.js';
 import { handleYouTubeOAuthCLI } from './sources/youtube/OAuth.js';
 import { getGitInfo, getVersion, logger } from './utils.js';
 import { createVoiceRelay, VoiceRouter } from './voice/voiceRelay.js';
@@ -68,7 +67,7 @@ class NodelinkServer extends EventEmitter {
         this.server = null;
         this.socket = this.usingBunServer
             ? new EventEmitter()
-            : new WebSocketServer();
+            : createWebSocketServer();
         this.sessions = new SessionManager(this, PlayerManagerClass);
         this.routePlanner = new RoutePlannerManager(this);
         this.statsManager = new StatsManager(this);

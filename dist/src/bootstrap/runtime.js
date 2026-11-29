@@ -100,12 +100,16 @@ async function getLatestNodeLtsVersion(credentialManager) {
     }
 }
 async function validateRuntime(credentialManager) {
+    if (process.versions.bun) {
+        logger('info', 'Server', `Running on Bun ${process.versions.bun}`);
+        return;
+    }
     const isLts = Boolean(process.release?.lts);
     const isSupported = _isVersionAtLeast(process.version, MINIMUM_NODE_VERSION);
-    const latestLts = await getLatestNodeLtsVersion(credentialManager);
     if (!isSupported) {
         throw new Error(`Unsupported Node.js runtime (${process.version}). Baseline is v${MINIMUM_NODE_VERSION}. Please update to Node.js LTS.`);
     }
+    const latestLts = await getLatestNodeLtsVersion(credentialManager);
     if (!isLts) {
         const isAboveOrAtLts = Boolean(latestLts && _isVersionAtLeast(process.version, latestLts));
         const targetLts = latestLts ?? 'unknown';
@@ -118,4 +122,25 @@ async function validateRuntime(credentialManager) {
         logger('info', 'Server', `Runtime ${process.version} is supported, but below latest LTS (${latestLts}). Consider updating.`);
     }
 }
-export { _isVersionAtLeast, getLatestNodeLtsVersion, memoryTrace, setupProcessGuards, validateRuntime };
+/**
+ * Reports profiler commands that the current inspector cannot run.
+ * @param action - Requested profiler command.
+ * @param inWorkerThread - Whether the command runs in a worker thread.
+ * @returns A reason when the command is unsupported.
+ * @internal
+ */
+function getUnsupportedProfilerAction(action, inWorkerThread = false) {
+    if (!process.versions.bun)
+        return;
+    switch (action) {
+        case 'heapSnapshot':
+        case 'heapSamplingStart':
+        case 'heapSamplingStop':
+            return 'Heap profiling is not available through the Bun inspector.';
+        case 'openInspector':
+            if (inWorkerThread) {
+                return 'Bun cannot open an inspector listener in a worker thread.';
+            }
+    }
+}
+export { _isVersionAtLeast, getLatestNodeLtsVersion, getUnsupportedProfilerAction, memoryTrace, setupProcessGuards, validateRuntime };

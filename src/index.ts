@@ -3,8 +3,6 @@ import { EventEmitter } from 'node:events'
 import type http from 'node:http'
 import process from 'node:process'
 
-import WebSocketServer from '@performanc/pwsl-server'
-
 import {
   checkPostUpdateNotice,
   checkUpdates,
@@ -62,6 +60,7 @@ import {
 } from './server/serverMonitor.ts'
 import {
   cleanupWebSocketServer,
+  createWebSocketServer,
   setupWebSocketEvents
 } from './server/wsRouter.ts'
 import { handleYouTubeOAuthCLI } from './sources/youtube/OAuth.ts'
@@ -146,7 +145,7 @@ class NodelinkServer extends EventEmitter {
     this.server = null
     this.socket = this.usingBunServer
       ? new EventEmitter()
-      : new WebSocketServer()
+      : createWebSocketServer()
 
     this.sessions = new SessionManager(this, PlayerManagerClass)
     this.routePlanner = new RoutePlannerManager(this)

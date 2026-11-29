@@ -3,6 +3,7 @@ import fsPromises from 'node:fs/promises'
 import inspector from 'node:inspector'
 import os from 'node:os'
 import v8 from 'node:v8'
+import { getUnsupportedProfilerAction } from '../bootstrap/runtime.ts'
 import type {
   ApiNodelinkServer,
   ApiRequest,
@@ -1468,6 +1469,9 @@ async function runMasterProfilerCommand(
   action: string,
   payload: ProfilerPayload
 ): Promise<MasterProfilerResult> {
+  const unsupported = getUnsupportedProfilerAction(action)
+  if (unsupported) return { success: false, error: unsupported }
+
   if (action === 'status') {
     return {
       success: true,

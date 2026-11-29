@@ -15,6 +15,7 @@ import { resolve as resolvePath } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import v8 from 'node:v8';
 import { isMainThread, parentPort, workerData as rawWorkerData, Worker } from 'node:worker_threads';
+import { getUnsupportedProfilerAction } from '../bootstrap/runtime.js';
 import { migrateConfig } from '../modules/config/configMigration.js';
 import { createDecodedPCMStream, createDemuxedStream } from '../playback/processing/streamProcessor.js';
 import { StreamTransportClient } from '../playback/streamTransport.js';
@@ -715,6 +716,9 @@ else {
         if (typeof action !== 'string' || action.length === 0) {
             return { success: false, error: 'Missing profiler action' };
         }
+        const unsupported = getUnsupportedProfilerAction(action, true);
+        if (unsupported)
+            return { success: false, error: unsupported };
         if (action === 'status') {
             const sourceManagerDebug = nodelink.sources
                 ? {

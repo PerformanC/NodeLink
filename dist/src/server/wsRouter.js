@@ -1,6 +1,8 @@
 import { Buffer } from 'node:buffer';
 import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { URL } from 'node:url';
+import WebSocketServer from '@performanc/pwsl-server';
 import { attachProfilerSocket } from '../api/profiler.socket.js';
 import { isLoopbackRequest } from '../utils/clientAddress.js';
 import { decodeTrack, logger, parseClient, verifyDiscordID } from '../utils.js';
@@ -9,6 +11,60 @@ import { handleClientWebSocket } from './wsSession.js';
 const VOICE_PATH_RE = /^\/v4\/websocket\/voice\/([A-Za-z0-9]+)\/?$/;
 const LIVE_PATH_RE = /^\/v4\/websocket\/youtube\/live\/([^/]+)\/?$/;
 const DISCORD_SNOWFLAKE_RE = /^\d{17,20}$/;
+/* INFO: PWSL exports Bun's ws compatibility server under Bun, with a different constructor and upgrade signature. */
+const BunCompatServer = WebSocketServer;
+function createWebSocketServer() {
+    return typeof Bun === 'undefined'
+        ? new WebSocketServer()
+        : new BunCompatServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
+}
+function _acceptUpgrade(server, request, socket, head, callback) {
+    if (typeof Bun === 'undefined') {
+        const pwsl = server;
+        pwsl.handleUpgrade(request, socket, head, null, (ws) => {
+            bindWebSocketRelease(ws, socket);
+            callback(ws);
+        });
+        return;
+    }
+    const compatServer = server;
+    compatServer.handleUpgrade(request, socket, head, (ws) => {
+        const connection = Object.assign(new EventEmitter(), {
+            remoteAddress: socket.remoteAddress,
+            send(data) {
+                if (ws.readyState !== ws.OPEN)
+                    return false;
+                ws.send(data);
+                return true;
+            },
+            ping(data) {
+                if (ws.readyState !== ws.OPEN)
+                    return false;
+                ws.ping(data);
+                return true;
+            },
+            close: ws.close.bind(ws),
+            destroy: ws.terminate.bind(ws)
+        });
+        bindWebSocketRelease(connection, socket);
+        ws.on('message', (data, isBinary) => {
+            connection.emit('message', isBinary ? data : data.toString());
+        });
+        ws.on('close', (code, reason) => {
+            connection.emit('close', code, reason.toString());
+        });
+        ws.on('pong', (data) => connection.emit('pong', data));
+        ws.on('error', (error) => {
+            if (connection.listenerCount('error') > 0) {
+                connection.emit('error', error);
+            }
+            else {
+                logger('debug', 'WebSocket', `WebSocket connection error: ${error.message}`);
+            }
+        });
+        callback(connection);
+    });
+}
 function _getHeader(headers, name) {
     const value = headers[name];
     return Array.isArray(value) ? value[0] : value;
@@ -103,9 +159,9 @@ function _handleProfilerUpgrade(context, request, socket, head, clientAddress, i
         return;
     }
     logger('info', 'ProfilerSocket', `Profiler socket connected from ${clientAddress} | URL: ${request.url}`);
-    const wsServer = context.socket;
-    wsServer?.handleUpgrade(request, socket, head, null, (ws) => {
-        bindWebSocketRelease(ws, socket);
+    if (!context.socket)
+        return;
+    _acceptUpgrade(context.socket, request, socket, head, (ws) => {
         context.socket?.emit('/v4/profiler/socket', ws, request, { name: 'ProfilerUI', version: '1' }, null, null);
     });
 }
@@ -160,9 +216,9 @@ function _handleGatewayUpgrade(context, request, socket, head, pathname, clientA
         eventName = '/v4/websocket/youtube/live';
         routeId = liveMatch[1] ?? null;
     }
-    const wsServer = context.socket;
-    wsServer?.handleUpgrade(request, socket, head, null, (ws) => {
-        bindWebSocketRelease(ws, socket);
+    if (!context.socket)
+        return;
+    _acceptUpgrade(context.socket, request, socket, head, (ws) => {
         context.socket?.emit(eventName, ws, request, clientInfo, sessionId, routeId);
     });
 }
@@ -230,25 +286,16 @@ class WebSocketStreamAdapter {
         }
     }
     write(data) {
-        this._sendFrame(data);
+        this.socket.send(data);
     }
     send(data) {
-        this._sendFrame(data);
+        this.socket.send(data);
     }
     end() {
         this.socket.close(1000, 'Stream finished');
     }
     on(event, cb) {
         this.socket.on(event, cb);
-    }
-    _sendFrame(data) {
-        const isBinary = Buffer.isBuffer(data);
-        const payload = isBinary ? data : Buffer.from(String(data));
-        this.socket.sendFrame?.(payload, {
-            len: payload.length,
-            fin: true,
-            opcode: isBinary ? 0x02 : 0x01
-        });
     }
 }
 async function cleanupWebSocketServer(server) {
@@ -281,4 +328,4 @@ async function cleanupWebSocketServer(server) {
         logger('error', 'WebSocket', `Error closing WebSocket connections: ${err.message}`);
     }
 }
-export { cleanupWebSocketServer, handleHttpUpgrade, setupWebSocketEvents };
+export { cleanupWebSocketServer, createWebSocketServer, handleHttpUpgrade, setupWebSocketEvents };

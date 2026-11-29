@@ -79,15 +79,24 @@ export class BunResponseShim extends Writable {
             !this.destroyed &&
             !this.writableEnded) {
             const first = args[0];
-            if (typeof first === 'string') {
-                this._body.push(first);
-            }
+            let body = '';
+            if (typeof first === 'string')
+                body = Buffer.from(first);
             else if (first instanceof Uint8Array) {
-                this._body.push(Buffer.from(first));
+                /* INFO: Response snapshots the bytes; no intermediate copy is needed for an ArrayBuffer-backed chunk. */
+                body =
+                    first.buffer instanceof ArrayBuffer
+                        ? new Uint8Array(first.buffer, first.byteOffset, first.byteLength)
+                        : Buffer.from(first);
             }
-            const chunks = this._body.map((chunk) => Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-            this._body = [];
-            this.respond(chunks.length > 0 ? Buffer.concat(chunks) : '');
+            if (this._body.length > 0) {
+                const chunks = this._body.map((chunk) => Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+                if (body !== '')
+                    chunks.push(Buffer.from(body.buffer, body.byteOffset, body.byteLength));
+                body = Buffer.concat(chunks);
+                this._body = [];
+            }
+            this.respond(body);
             const callback = args.find((arg) => typeof arg === 'function');
             return super.end.call(this, ...(callback ? [callback] : []));
         }
