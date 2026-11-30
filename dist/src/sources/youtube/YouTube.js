@@ -1,4 +1,7 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { channel } from 'node:diagnostics_channel';
 import { PassThrough, Readable } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 import HLSHandler from '../../playback/hls/HLSHandler.js';
 import { openMp4HttpAudio } from '../../playback/processing/streamProcessor.js';
 import { encodeTrack, getBestMatch, http1makeRequest, logger, makeRequest } from '../../utils.js';
@@ -127,6 +130,83 @@ class YouTubeProxyManager {
             p.score = Math.max(0, p.score - penalty);
         }
     }
+}
+const playbackEvents = channel('nodelink.youtube.playback_url');
+const urlFingerprint = (url) => createHash('sha256').update(url).digest('hex');
+const PLAYBACK_TTL = 120_000;
+const PLAYBACK_LEASE = 60_000;
+function changePlaybackRow(cache, key, change) {
+    return cache.updateShared('youtube', key, {}, change, (row) => Math.max(row.expiresAt ?? 0, row.leaseUntil ?? 0, row.rejectedUntil ?? 0, row.failedLease ? Date.now() + 5_000 : 0));
+}
+function hasPlayback(row) {
+    return !!row.value && !!row.generation && (row.expiresAt ?? 0) > Date.now();
+}
+function playbackResult(row, key, itag, audioTrackId) {
+    if (!hasPlayback(row))
+        return;
+    const { value } = row;
+    return {
+        url: value.url,
+        protocol: value.protocol,
+        format: value.format,
+        itag: value.itag,
+        isLive: value.isLive,
+        additionalData: {
+            contentLength: value.contentLength,
+            itag: value.itag,
+            client: value.client,
+            youtubePlayback: {
+                key,
+                generation: row.generation,
+                expiresAt: row.expiresAt,
+                itag,
+                audioTrackId,
+                format: value.format
+            }
+        }
+    };
+}
+class RejectedPlaybackUrl extends Error {
+}
+function rejectionFrom(error) {
+    if (error instanceof RejectedPlaybackUrl)
+        return error;
+    if (error instanceof Error &&
+        /^(?:HTTP status (?:404|410)|Invalid MP4 HTTP Range response \((?:404|410)\)|Playlist fetch failed: (?:404|410))$/.test(error.message))
+        return new RejectedPlaybackUrl('YouTube media URL rejected');
+}
+function rejectPlaybackRow(row, generation, hash) {
+    if (row.generation && row.generation !== generation)
+        return;
+    if (!row.value &&
+        row.rejected === hash &&
+        (row.rejectedUntil ?? 0) > Date.now())
+        return;
+    if (row.value)
+        playbackEvents.publish({ state: 'invalidated' });
+    delete row.value;
+    row.rejected = hash;
+    row.rejectedUntil = Date.now() + PLAYBACK_TTL;
+}
+function awaitPlayback(work, signal, dispose) {
+    if (!signal)
+        return work;
+    return new Promise((resolve, reject) => {
+        const abort = () => reject(signal.reason);
+        signal.addEventListener('abort', abort, { once: true });
+        if (signal.aborted)
+            abort();
+        void work.then((value) => {
+            signal.removeEventListener('abort', abort);
+            if (signal.aborted)
+                dispose?.(value);
+            else
+                resolve(value);
+        }, (error) => {
+            signal.removeEventListener('abort', abort);
+            reject(error);
+        });
+    });
 }
 /**
  * YouTube source implementation for NodeLink.
@@ -1526,9 +1606,9 @@ export default class YouTubeSource {
                         fallbackResult.loadType === 'playlist')) {
                     if (fallbackResult.loadType === 'track' &&
                         fallbackResult.data?.info) {
-                        ;
-                        fallbackResult.data.info.sourceName = 'ytmusic';
-                        fallbackResult.data.info.uri = url;
+                        const { info } = fallbackResult.data;
+                        info.sourceName = 'ytmusic';
+                        info.uri = url;
                     }
                     else if (fallbackResult.loadType === 'playlist' &&
                         fallbackResult.data?.tracks) {
@@ -1707,8 +1787,155 @@ export default class YouTubeSource {
      * @param forceRefresh - When `true`, bypasses the track cache and forces a fresh URL fetch.
      * @returns Promise resolving to track URL data with stream info or an exception.
      */
-    async getTrackUrl(decodedTrack, itag, forceRefresh = false) {
-        if (decodedTrack.uri?.includes('olak=true')) {
+    async getTrackUrl(track, itag, forceRefresh = false) {
+        const cache = this.nodelink.trackCacheManager;
+        const target = this.config.targetItag;
+        const requested = itag ?? (typeof target === 'number' ? target : undefined);
+        if (!cache?.supportsSharedUpdates ||
+            this.config.proxies?.length ||
+            this.nodelink.options.network?.routePlanner?.ipBlocks?.length ||
+            this.nodelink.options.cluster?.streamTransport?.enabled ||
+            track.uri?.includes('olak=true'))
+            return this._resolveTrackUrl(track, requested, forceRefresh);
+        const audioTrackId = track
+            .audioTrackId;
+        const key = 'playback:' +
+            JSON.stringify([
+                track.identifier,
+                requested ?? 'auto',
+                audioTrackId ?? null,
+                this.config.clients.playback,
+                this.config.allowItag ?? [],
+                this.nodelink.options.playback.audio?.quality
+            ]);
+        return this._getPlaybackUrl(cache, key, track, requested, audioTrackId, forceRefresh);
+    }
+    async _getPlaybackUrl(cache, key, track, itag, audioTrackId, forceRefresh = false, rejected, signal) {
+        signal?.throwIfAborted();
+        const read = () => cache.get('youtube', key, { shared: true }) ?? {};
+        const generation = rejected?.ref.generation ?? (forceRefresh ? read().generation : undefined);
+        const rejectedHash = rejected ? urlFingerprint(rejected.url) : undefined;
+        const needsRefresh = (row) => (forceRefresh || !!rejected) && row.generation === generation;
+        const deadline = Date.now() + PLAYBACK_LEASE;
+        let waitedFor;
+        for (;;) {
+            signal?.throwIfAborted();
+            const current = read();
+            const hit = playbackResult(current, key, itag, audioTrackId);
+            if (hit && !needsRefresh(current)) {
+                playbackEvents.publish({ state: 'hit' });
+                return hit;
+            }
+            if (waitedFor && current.failedLease === waitedFor)
+                throw new Error('YouTube URL resolution did not produce a usable URL');
+            if ((current.leaseUntil ?? 0) > Date.now() &&
+                (!rejectedHash ||
+                    current.rejected === rejectedHash ||
+                    current.generation !== generation)) {
+                waitedFor = current.lease;
+                if (Date.now() >= deadline)
+                    throw new Error('YouTube URL resolution timed out');
+                await delay(75, undefined, { signal });
+                continue;
+            }
+            const lease = randomUUID();
+            const claimed = changePlaybackRow(cache, key, (row) => {
+                if (rejectedHash && generation)
+                    rejectPlaybackRow(row, generation, rejectedHash);
+                if ((hasPlayback(row) && !needsRefresh(row)) ||
+                    (row.leaseUntil ?? 0) > Date.now()) {
+                    waitedFor = row.lease;
+                    return false;
+                }
+                if (row.value && !hasPlayback(row))
+                    playbackEvents.publish({ state: 'expired' });
+                row.lease = lease;
+                row.leaseUntil = Date.now() + PLAYBACK_LEASE;
+                return true;
+            });
+            if (!claimed) {
+                if (Date.now() >= deadline)
+                    throw new Error('YouTube URL resolution timed out');
+                await delay(75, undefined, { signal });
+                continue;
+            }
+            // The lease holder completes the resolution for the other workers even
+            // if the player that started it stops waiting.
+            const resolve = async () => {
+                let result;
+                try {
+                    result = await this._resolveTrackUrl(track, itag, forceRefresh || !!rejected, !!rejected);
+                }
+                catch (error) {
+                    changePlaybackRow(cache, key, (current) => {
+                        if (current.lease !== lease)
+                            return;
+                        delete current.lease;
+                        delete current.leaseUntil;
+                        current.failedLease = lease;
+                    });
+                    throw error;
+                }
+                const value = this._playbackValue(result);
+                const row = changePlaybackRow(cache, key, (current) => {
+                    if (current.lease !== lease)
+                        return current;
+                    delete current.lease;
+                    delete current.leaseUntil;
+                    if (!value ||
+                        (current.rejected === urlFingerprint(value.url) &&
+                            (current.rejectedUntil ?? 0) > Date.now())) {
+                        if (value || result.exception || rejected)
+                            current.failedLease = lease;
+                        return current;
+                    }
+                    const parsed = URL.parse(value.url);
+                    const seconds = parsed?.searchParams.get('expire') ??
+                        /\/expire\/(\d{10})(?:\/|$)/.exec(parsed?.pathname ?? '')?.[1];
+                    const expiresAt = Math.min(Date.now() + PLAYBACK_TTL, seconds && /^\d{10}$/.test(seconds)
+                        ? Number(seconds) * 1000 - 15_000
+                        : Infinity);
+                    if (expiresAt > Date.now()) {
+                        current.value = value;
+                        current.generation = lease;
+                        current.expiresAt = expiresAt;
+                    }
+                    else
+                        current.failedLease = lease;
+                    return current;
+                });
+                const stored = playbackResult(row, key, itag, audioTrackId);
+                if (stored && !needsRefresh(row))
+                    return stored;
+                if (rejected || value)
+                    throw new Error('YouTube URL resolution did not produce a usable URL');
+                return result;
+            };
+            return awaitPlayback(resolve(), signal);
+        }
+    }
+    _playbackValue(result) {
+        if (result.exception ||
+            result.newTrack ||
+            !result.url ||
+            (result.protocol !== 'http' && result.protocol !== 'hls') ||
+            typeof result.format !== 'string')
+            return;
+        const data = result.additionalData;
+        if (data?.proxy)
+            return;
+        return {
+            url: result.url,
+            protocol: result.protocol,
+            format: result.format,
+            itag: result.itag,
+            isLive: typeof result.isLive === 'boolean' ? result.isLive : undefined,
+            contentLength: data?.contentLength ?? undefined,
+            client: data?.client
+        };
+    }
+    async _resolveTrackUrl(decodedTrack, itag, forceRefresh = false, sameRecording = false) {
+        if (!sameRecording && decodedTrack.uri?.includes('olak=true')) {
             logger('debug', 'YouTube', `Resolving mirrored audio track for official album: ${decodedTrack.identifier}`);
             let searchTitle = decodedTrack.title;
             let searchAuthor = decodedTrack.author;
@@ -1744,23 +1971,6 @@ export default class YouTubeSource {
             }
             catch (e) {
                 logger('warn', 'YouTube', `Failed to mirror OLAK track ${decodedTrack.identifier}: ${e.message}`);
-            }
-        }
-        const cacheKey = itag
-            ? `${decodedTrack.identifier}:itag:${itag}`
-            : decodedTrack.identifier;
-        if (!forceRefresh) {
-            const cached = this.nodelink.trackCacheManager?.get('youtube', cacheKey);
-            if (cached) {
-                const cachedProxyUrl = cached.additionalData?.proxy?.url;
-                const currentProxies = this.config.proxies || [];
-                const isProxyStillValid = !cachedProxyUrl ||
-                    currentProxies.some((p) => (typeof p === 'string' ? p : p.url) === cachedProxyUrl);
-                if (isProxyStillValid) {
-                    logger('debug', 'YouTube', `Using cached URL for ${decodedTrack.identifier}`);
-                    return cached;
-                }
-                logger('debug', 'YouTube', `Cached proxy for ${decodedTrack.identifier} is no longer in config. Forcing refresh...`);
             }
         }
         let clientList = [...this.config.clients.playback];
@@ -1829,6 +2039,8 @@ export default class YouTubeSource {
                     logger('debug', 'YouTube', `Client ${clientName} failed: ${urlData.exception.message}`);
                     continue;
                 }
+                if (itag && (urlData.itag !== itag || !urlData.url))
+                    continue;
                 if (urlData.protocol === 'sabr') {
                     this.reportProxyStatus(proxyToUse, true, 200, proxyLatency);
                     const bestAudio = urlData.formats
@@ -1883,7 +2095,6 @@ export default class YouTubeSource {
                                 client: clientName
                             }
                         };
-                        this.nodelink.trackCacheManager?.set('youtube', cacheKey, result, 1000 * 60 * 60 * 5);
                         return result;
                     }
                     const errorMessage = `URL pre-flight failed. Status: ${check.statusCode}, Error: ${check.error}`;
@@ -1892,7 +2103,7 @@ export default class YouTubeSource {
                         message: `Direct URL: ${errorMessage}`
                     });
                     logger('warn', 'YouTube', `Client ${clientName}: ${errorMessage}`);
-                    if (check.statusCode === 403 && urlData.hlsUrl) {
+                    if (!itag && check.statusCode === 403 && urlData.hlsUrl) {
                         logger('warn', 'YouTube', `Direct URL 403, attempting HLS fallback for client ${clientName}.`);
                         const hlsCheck = await http1makeRequest(urlData.hlsUrl, {
                             method: 'GET',
@@ -1916,7 +2127,6 @@ export default class YouTubeSource {
                                     proxy: proxyToUse
                                 }
                             };
-                            this.nodelink.trackCacheManager?.set('youtube', decodedTrack.identifier, result, 1000 * 60 * 60 * 5);
                             return result;
                         }
                         const hlsError = `HLS fallback failed. Status: ${hlsCheck.statusCode}, Error: ${hlsCheck.error}`;
@@ -1924,7 +2134,7 @@ export default class YouTubeSource {
                         logger('warn', 'YouTube', `Client ${clientName}: ${hlsError}`);
                     }
                 }
-                else if (urlData.hlsUrl) {
+                else if (!itag && urlData.hlsUrl) {
                     const hlsCheck = await http1makeRequest(urlData.hlsUrl, {
                         method: 'GET',
                         headers: { Range: 'bytes=0-0' },
@@ -1947,7 +2157,6 @@ export default class YouTubeSource {
                                 proxy: proxyToUse
                             }
                         };
-                        this.nodelink.trackCacheManager?.set('youtube', cacheKey, result, 1000 * 60 * 60 * 5);
                         return result;
                     }
                     const hlsError = `HLS-only check failed. Status: ${hlsCheck.statusCode}, Error: ${hlsCheck.error}`;
@@ -1963,13 +2172,16 @@ export default class YouTubeSource {
                 logger('warn', 'YouTube', `Client ${clientName} threw an exception in getTrackUrl: ${e.message}`);
             }
         }
-        if (decodedTrack.audioTrackId) {
+        if (!sameRecording &&
+            decodedTrack.audioTrackId) {
             logger('warn', 'YouTube', `Requested audio track "${decodedTrack.audioTrackId}" not found on any client. Falling back to default audio.`);
             const fallbackTrack = { ...decodedTrack };
             delete fallbackTrack.audioTrackId;
-            return this.getTrackUrl(fallbackTrack, itag);
+            return this._resolveTrackUrl(fallbackTrack, itag, forceRefresh);
         }
-        const mirrored = await this._tryMirrorSourceTrackUrl(decodedTrack, itag, forceRefresh);
+        const mirrored = !sameRecording &&
+            !itag &&
+            (await this._tryMirrorSourceTrackUrl(decodedTrack, itag, forceRefresh));
         if (mirrored)
             return mirrored;
         if (playabilityErrors.length > 0) {
@@ -2155,7 +2367,133 @@ export default class YouTubeSource {
      * @param additionalData - Protocol-specific metadata from {@link TrackUrlAdditionalData}.
      * @returns Promise resolving to a {@link StreamResult} with the readable stream or an exception.
      */
+    async _openCachedPlayback(track, url, protocol, data, ref) {
+        const { signal } = data;
+        const cache = this.nodelink.trackCacheManager;
+        const open = async (link, options) => {
+            signal?.throwIfAborted();
+            const result = await awaitPlayback(this.loadStream(track, link, protocol, {
+                ...options,
+                youtubePlayback: undefined,
+                fixedUrl: true
+            }), signal, (late) => late.stream?.destroy());
+            const stream = result.stream;
+            if (!stream) {
+                const failure = new Error(result.exception?.message ?? 'YouTube stream unavailable');
+                throw rejectionFrom(failure) ?? failure;
+            }
+            try {
+                await awaitPlayback(new Promise((resolve, reject) => {
+                    const finish = (error) => {
+                        stream.off('readable', readable);
+                        stream.off('error', finish);
+                        stream.off('close', closed);
+                        if (error)
+                            reject(error);
+                        else
+                            resolve();
+                    };
+                    const readable = () => {
+                        if (stream.readableLength)
+                            finish();
+                        else if (stream.readableEnded)
+                            closed();
+                    };
+                    const closed = () => finish(stream.errored ??
+                        new Error('YouTube stream closed before audio'));
+                    stream.on('readable', readable);
+                    stream.once('error', finish);
+                    stream.once('close', closed);
+                    if (stream.destroyed)
+                        closed();
+                    else
+                        readable();
+                }), signal);
+                signal?.throwIfAborted();
+                if (signal) {
+                    const abort = () => stream.destroy();
+                    signal.addEventListener('abort', abort, { once: true });
+                    stream.once('close', () => signal.removeEventListener('abort', abort));
+                }
+                const used = options.youtubePlayback;
+                stream.once('error', (error) => {
+                    if (!cache || !used || !rejectionFrom(error) || signal?.aborted)
+                        return;
+                    try {
+                        changePlaybackRow(cache, used.key, (row) => rejectPlaybackRow(row, used.generation, urlFingerprint(link)));
+                    }
+                    catch {
+                        playbackEvents.publish({ state: 'refresh_failed' });
+                    }
+                });
+                playbackEvents.publish({ state: 'opened' });
+                return result;
+            }
+            catch (error) {
+                stream.destroy();
+                throw rejectionFrom(error) ?? error;
+            }
+        };
+        try {
+            signal?.throwIfAborted();
+            try {
+                if (ref.expiresAt <= Date.now()) {
+                    playbackEvents.publish({ state: 'expired' });
+                    throw new RejectedPlaybackUrl('YouTube media URL expired');
+                }
+                return await open(url, data);
+            }
+            catch (error) {
+                signal?.throwIfAborted();
+                if (!(error instanceof RejectedPlaybackUrl))
+                    throw error;
+            }
+            if (!cache?.supportsSharedUpdates)
+                throw new Error('Shared track cache is unavailable');
+            try {
+                const replacement = await this._getPlaybackUrl(cache, ref.key, track, ref.itag, ref.audioTrackId, true, { ref, url }, signal);
+                const next = replacement.additionalData;
+                if (!replacement.url ||
+                    replacement.url === url ||
+                    !next?.youtubePlayback ||
+                    replacement.protocol !== protocol ||
+                    replacement.format !== ref.format ||
+                    replacement.itag !== data.itag)
+                    throw new Error('YouTube URL renewal did not find the same format');
+                try {
+                    return await open(replacement.url, { ...data, ...next });
+                }
+                catch (error) {
+                    if (error instanceof RejectedPlaybackUrl && !signal?.aborted) {
+                        const generation = next.youtubePlayback.generation;
+                        const fingerprint = urlFingerprint(replacement.url);
+                        changePlaybackRow(cache, ref.key, (row) => rejectPlaybackRow(row, generation, fingerprint));
+                    }
+                    throw error;
+                }
+            }
+            catch (error) {
+                if (!signal?.aborted)
+                    playbackEvents.publish({ state: 'refresh_failed' });
+                throw error;
+            }
+        }
+        catch {
+            return {
+                exception: {
+                    message: signal?.aborted
+                        ? 'YouTube playback cancelled'
+                        : 'YouTube media could not be opened',
+                    severity: 'fault',
+                    cause: 'Upstream'
+                }
+            };
+        }
+    }
     async loadStream(decodedTrack, url, protocol, additionalData) {
+        if (additionalData?.youtubePlayback) {
+            return this._openCachedPlayback(decodedTrack, url, protocol, additionalData, additionalData.youtubePlayback);
+        }
         logger('debug', 'YouTube', `Loading stream for "${decodedTrack.title}" with protocol ${protocol}`);
         const cancelSignal = { aborted: false };
         const streamKey = additionalData?.streamKey || Symbol('streamKey');
@@ -2172,20 +2510,23 @@ export default class YouTubeSource {
             if (additionalData?.itag === 18) {
                 const proxy = (additionalData.proxy || this.getProxy());
                 const seekMs = additionalData.startTime ?? 0;
-                const audio = await openMp4HttpAudio(url, proxy, seekMs / 1000, async () => {
-                    if (cancelSignal.aborted)
-                        throw new Error('YouTube MP4 playback cancelled');
-                    const replacement = await this.getTrackUrl(decodedTrack, 18, true);
-                    if (replacement.exception ||
-                        !replacement.url ||
-                        replacement.itag !== 18) {
-                        throw new Error('No matching itag 18 URL for MP4 recovery');
-                    }
-                    return {
-                        url: replacement.url,
-                        proxy: (replacement.additionalData?.proxy || this.getProxy())
-                    };
-                }, this.nodelink.options.playback?.audio?.resamplingQuality || 'fastest');
+                const audio = await openMp4HttpAudio(url, proxy, seekMs / 1000, additionalData.fixedUrl
+                    ? undefined
+                    : async () => {
+                        if (cancelSignal.aborted)
+                            throw new Error('YouTube MP4 playback cancelled');
+                        const replacement = await this.getTrackUrl(decodedTrack, 18, true);
+                        if (replacement.exception ||
+                            !replacement.url ||
+                            replacement.itag !== 18) {
+                            throw new Error('No matching itag 18 URL for MP4 recovery');
+                        }
+                        return {
+                            url: replacement.url,
+                            proxy: (replacement.additionalData?.proxy ||
+                                this.getProxy())
+                        };
+                    }, this.nodelink.options.playback?.audio?.resamplingQuality || 'fastest', additionalData.signal, false);
                 if (audio) {
                     if (cancelSignal.aborted) {
                         audio.stream.destroy();
@@ -2199,9 +2540,11 @@ export default class YouTubeSource {
                 }
                 if (seekMs > 0)
                     throw new Error('MP4 seek requires an HTTP Range source');
+                if (additionalData.fixedUrl)
+                    return await this._loadDirectStream(url, decodedTrack, cancelSignal, streamKey, additionalData);
             }
             let contentLength = additionalData?.contentLength ?? null;
-            if (!contentLength) {
+            if (!additionalData?.fixedUrl && !contentLength) {
                 const testResponse = await http1makeRequest(url, {
                     method: 'HEAD',
                     timeout: 5000
@@ -2234,10 +2577,16 @@ export default class YouTubeSource {
                 logger('debug', 'YouTube', `Using Chunked HTTP buffering for ${decodedTrack.title} (${Math.round(contentLength / 1024 / 1024)}MB)`);
                 return this._streamChunkedHttp(url, contentLength, decodedTrack, cancelSignal, streamKey, additionalData);
             }
+            if (additionalData?.fixedUrl && (additionalData.startTime ?? 0) > 0)
+                throw new Error('YouTube seek requires a known range source');
             return await this._loadDirectStream(url, decodedTrack, cancelSignal, streamKey, additionalData);
         }
         catch (e) {
             this.activeStreams.delete(streamKey);
+            if (additionalData?.fixedUrl) {
+                const error = rejectionFrom(e) ?? e;
+                throw error;
+            }
             logger('error', 'YouTube', `Error loading stream for ${decodedTrack.identifier}: ${e.message}`);
             return {
                 exception: {
@@ -2488,11 +2837,18 @@ export default class YouTubeSource {
             streamOnly: true,
             proxy: (additionalData?.proxy ||
                 this.getProxy()),
-            timeout: 20000
+            timeout: 20000,
+            signal: additionalData?.signal
         });
         this.reportProxyStatus((additionalData?.proxy || this.getProxy(false)), !response.error &&
             (response.statusCode === 200 || response.statusCode === 206), response.statusCode || 0, Date.now() - fetchStartTime);
-        if (response.statusCode !== 200 && response.statusCode !== 206) {
+        if (additionalData?.signal?.aborted ||
+            response.error ||
+            (response.statusCode !== 200 &&
+                (additionalData?.fixedUrl || response.statusCode !== 206))) {
+            ;
+            response.stream?.destroy();
+            additionalData?.signal?.throwIfAborted();
             throw new Error(`HTTP status ${response.statusCode}`);
         }
         const responseStream = response.stream;
@@ -2878,6 +3234,7 @@ export default class YouTubeSource {
      * @returns StreamResult with the PassThrough stream.
      */
     async _streamChunkedHttp(url, contentLength, decodedTrack, cancelSignal, streamKey, additionalData) {
+        const fixedUrl = additionalData?.fixedUrl;
         const stream = new PassThrough({
             highWaterMark: STREAM_BUFFER_SIZE
         });
@@ -2894,6 +3251,7 @@ export default class YouTubeSource {
             additionalData.startTime > 0
             ? additionalData.startTime
             : 0;
+        let seekHeader;
         let needsClusterAlignment = false;
         let clusterSearchRemainder = Buffer.alloc(0);
         let currentItag = additionalData?.itag;
@@ -2971,7 +3329,7 @@ export default class YouTubeSource {
         stream.on('drain', onDrain);
         let totalContentLength = contentLength;
         const refreshUrl = async (reason) => {
-            if (isDestroyed || cancelSignal.aborted)
+            if (fixedUrl || isDestroyed || cancelSignal.aborted)
                 return null;
             if (++refreshAttempts > MAX_URL_REFRESH) {
                 logger('error', 'YouTube', `Max URL refresh (${MAX_URL_REFRESH}) reached for ${decodedTrack.title}`);
@@ -3010,7 +3368,6 @@ export default class YouTubeSource {
                         .get(decodedTrack.identifier)
                         ?.add(currentClient);
                     logger('warn', 'YouTube', `Client ${currentClient} failed repeatedly mid-stream for "${decodedTrack.title}". Rotating to next client in playback list...`);
-                    this.nodelink.trackCacheManager?.delete?.('youtube', decodedTrack.identifier);
                     consecutiveClientFailures = 0;
                 }
                 let newUrlData = await this.getTrackUrl(decodedTrack, itagToTry, true);
@@ -3097,6 +3454,7 @@ export default class YouTubeSource {
                             streamOnly: true,
                             proxy: currentProxy,
                             timeout: 15000,
+                            signal: additionalData?.signal,
                             headers: {
                                 Range: `bytes=0-${windowEnd}`,
                                 'Accept-Encoding': 'identity;q=1, *;q=0',
@@ -3120,6 +3478,8 @@ export default class YouTubeSource {
                                 headerStream?.destroy();
                             }
                             catch { }
+                            if (fixedUrl)
+                                throw new Error(`HTTP status ${headerResult.statusCode}`);
                             logger('warn', 'YouTube', `WebM header prefetch failed for "${decodedTrack.title}" (status ${headerResult.statusCode}), seeking from start`);
                             break;
                         }
@@ -3144,11 +3504,18 @@ export default class YouTubeSource {
                     }
                     if (!isDestroyed && !cancelSignal.aborted) {
                         if (headerData && firstClusterIndex > 0) {
-                            stream.write(headerData.subarray(0, firstClusterIndex));
+                            const prefix = headerData.subarray(0, firstClusterIndex);
+                            if (fixedUrl)
+                                seekHeader = prefix;
+                            else
+                                stream.write(prefix);
                             const seekRatio = Math.min(Math.max(effectiveSeekMs / decodedTrack.length, 0), 1);
                             totalBytesReceived = Math.min(Math.floor(seekRatio * totalContentLength), totalContentLength - 1);
                             needsClusterAlignment = true;
                             logger('debug', 'YouTube', `Prepared WebM seek to ${effectiveSeekMs}ms at target byte ${totalBytesReceived}/${totalContentLength} for "${decodedTrack.title}"`);
+                        }
+                        else if (fixedUrl) {
+                            throw new Error('No WebM cluster available for seek');
                         }
                         else if (headerData) {
                             logger('warn', 'YouTube', `No WebM Cluster found in first ${WEBM_SEEK_PROBE_WINDOWS[WEBM_SEEK_PROBE_WINDOWS.length - 1]} bytes for "${decodedTrack.title}", seeking from start`);
@@ -3156,6 +3523,8 @@ export default class YouTubeSource {
                     }
                 }
                 catch (error) {
+                    if (fixedUrl)
+                        throw rejectionFrom(error) ?? error;
                     logger('warn', 'YouTube', `WebM header prefetch threw for "${decodedTrack.title}": ${error.message}, seeking from start`);
                 }
             }
@@ -3206,6 +3575,7 @@ export default class YouTubeSource {
                         streamOnly: true,
                         proxy: proxyToUse,
                         timeout: 30000,
+                        signal: additionalData?.signal,
                         headers: {
                             Range: rangeHeader,
                             'Accept-Encoding': 'identity;q=1, *;q=0',
@@ -3233,6 +3603,15 @@ export default class YouTubeSource {
                         /* INFO: Release rejected responses before retrying or refreshing the URL. */
                         const responseStream = result.stream;
                         responseStream?.destroy();
+                        if (fixedUrl) {
+                            const status = result.statusCode;
+                            cleanup(status === 404 || status === 410
+                                ? new RejectedPlaybackUrl('YouTube media URL rejected')
+                                : new Error(status
+                                    ? `HTTP status ${status}`
+                                    : 'YouTube HTTP transport failed'));
+                            return;
+                        }
                         if (result.statusCode === 416) {
                             if (totalBytesReceived >= totalContentLength) {
                                 logger('debug', 'YouTube', `HTTP 416 Range Not Satisfiable at ${totalBytesReceived}/${totalContentLength} bytes -- stream completed`);
@@ -3283,12 +3662,26 @@ export default class YouTubeSource {
                     const rangeMatch = result.statusCode === 206
                         ? /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(contentRange ?? '')
                         : null;
-                    const responseStart = rangeMatch ? Number(rangeMatch[1]) : -1;
-                    const responseEnd = rangeMatch ? Number(rangeMatch[2]) : -1;
-                    if (result.statusCode !== 206 ||
-                        responseStart !== start ||
-                        responseEnd < responseStart ||
-                        responseEnd > end) {
+                    const fullResponse = fixedUrl &&
+                        result.statusCode === 200 &&
+                        start === 0 &&
+                        initialSeekMs === 0;
+                    const responseStart = fullResponse
+                        ? 0
+                        : rangeMatch
+                            ? Number(rangeMatch[1])
+                            : -1;
+                    const responseEnd = fullResponse
+                        ? totalContentLength - 1
+                        : rangeMatch
+                            ? Number(rangeMatch[2])
+                            : -1;
+                    if (!fullResponse &&
+                        (result.statusCode !== 206 ||
+                            responseStart !== start ||
+                            responseEnd < responseStart ||
+                            responseEnd > end ||
+                            (fixedUrl && Number(rangeMatch?.[3]) !== totalContentLength))) {
                         const responseStream = result.stream;
                         responseStream?.destroy?.();
                         logger('warn', 'YouTube', `Invalid range response for ${rangeHeader}: HTTP ${result.statusCode}, Content-Range ${contentRange ?? 'missing'}. Refreshing URL...`);
@@ -3318,6 +3711,12 @@ export default class YouTubeSource {
                             consecutiveClientFailures = 0;
                             if (dataStartTime === 0)
                                 dataStartTime = Date.now();
+                            if (fixedUrl &&
+                                bytesThisChunk + chunk.length > responseEnd - responseStart + 1) {
+                                onError(new Error('YouTube HTTP range exceeded its declared length'));
+                                responseStream.destroy();
+                                return;
+                            }
                             bytesThisChunk += chunk.length;
                             totalBytesReceived += chunk.length;
                             let dataToWrite = chunk;
@@ -3328,6 +3727,10 @@ export default class YouTubeSource {
                                 const magicIndex = combined.indexOf(WEBM_CLUSTER_MAGIC);
                                 if (magicIndex !== -1) {
                                     needsClusterAlignment = false;
+                                    if (seekHeader) {
+                                        stream.write(seekHeader);
+                                        seekHeader = undefined;
+                                    }
                                     clusterSearchRemainder = Buffer.alloc(0);
                                     dataToWrite = Buffer.from(combined.subarray(magicIndex));
                                 }
@@ -3343,21 +3746,30 @@ export default class YouTubeSource {
                                 }
                             }
                         };
-                        const onEnd = () => {
-                            responseStream.removeListener('data', onData);
-                            responseStream.removeListener('error', onError);
-                            activeResponseStream = null;
-                            resolve();
-                        };
-                        const onError = (err) => {
+                        const detach = () => {
                             responseStream.removeListener('data', onData);
                             responseStream.removeListener('end', onEnd);
+                            responseStream.removeListener('error', onError);
+                            responseStream.removeListener('close', onClose);
                             activeResponseStream = null;
+                        };
+                        const onEnd = () => {
+                            detach();
+                            if (fixedUrl &&
+                                bytesThisChunk !== responseEnd - responseStart + 1)
+                                reject(new Error('Incomplete YouTube HTTP range'));
+                            else
+                                resolve();
+                        };
+                        const onError = (err) => {
+                            detach();
                             if (isDestroyed || cancelSignal.aborted)
                                 resolve();
                             else
                                 reject(err);
                         };
+                        const onClose = () => onError(new Error('YouTube HTTP response closed before completion'));
+                        responseStream.once('close', onClose);
                         responseStream.once('end', onEnd);
                         responseStream.once('error', onError);
                         responseStream.on('data', onData);
@@ -3407,6 +3819,10 @@ export default class YouTubeSource {
                     if (isDestroyed || cancelSignal.aborted)
                         return;
                     const error = err;
+                    if (fixedUrl) {
+                        cleanup(error);
+                        return;
+                    }
                     if (error.code === 'ECONNRESET' ||
                         error.code === 'ERR_STREAM_DESTROYED') {
                         bandwidthEstimate = Math.max(128_000, bandwidthEstimate * 0.7);

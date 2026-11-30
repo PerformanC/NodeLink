@@ -206,8 +206,8 @@ export default class BaseCacheManager {
         }
         this.cache.clear();
     }
-    _getValidEntry(key) {
-        const hot = this.cache.get(key);
+    _getValidEntry(key, shared = false) {
+        const hot = shared ? undefined : this.cache.get(key);
         if (hot) {
             if (hot.expiresAt && Date.now() > hot.expiresAt) {
                 this.cache.delete(key);
@@ -221,12 +221,13 @@ export default class BaseCacheManager {
         if (!this.stmtGet)
             return null;
         try {
-            const row = this.stmtGet.get(key);
+            const row = this._readDiskRow(key);
             if (!row)
                 return null;
             const now = Date.now();
             if (row.expires_at && now > row.expires_at) {
-                this.stmtDelete?.run(key);
+                if (!shared)
+                    this.stmtDelete?.run(key);
                 return null;
             }
             const parsed = JSON.parse(row.value);
@@ -236,12 +237,53 @@ export default class BaseCacheManager {
                 updatedAt: row.updated_at,
                 expiresAt: row.expires_at
             };
-            this._insertHotCache(key, entry);
+            if (!shared)
+                this._insertHotCache(key, entry);
             return entry;
         }
         catch {
             return null;
         }
+    }
+    get _canUpdateSharedEntries() {
+        return !!(this.db && this.stmtGet && this.stmtSet);
+    }
+    /**
+     * Updates a disk-backed entry in one transaction, bypassing worker-local RAM.
+     * The callback must be synchronous and may mutate the supplied value.
+     */
+    _updateSharedEntry(key, initial, update, expiration) {
+        const db = this.db;
+        if (!db || !this._canUpdateSharedEntries)
+            throw new Error('Shared cache storage is unavailable');
+        db.exec('BEGIN IMMEDIATE');
+        try {
+            const now = Date.now();
+            const row = this._readDiskRow(key);
+            const current = row && (row.expires_at === null || row.expires_at > now)
+                ? row
+                : undefined;
+            const value = current ? JSON.parse(current.value) : initial;
+            const previous = current?.value ?? JSON.stringify(initial);
+            const result = update(value);
+            const serialized = JSON.stringify(value);
+            if (serialized !== previous) {
+                this._writeDiskRow(key, serialized, current?.created_at ?? now, now, expiration(value));
+            }
+            db.exec('COMMIT');
+            this.cache.delete(key);
+            return result;
+        }
+        catch (error) {
+            db.exec('ROLLBACK');
+            throw error;
+        }
+    }
+    _readDiskRow(key) {
+        return this.stmtGet?.get(key);
+    }
+    _writeDiskRow(key, serialized, createdAt, updatedAt, expiresAt) {
+        this.stmtSet?.run(key, serialized, createdAt, updatedAt, expiresAt);
     }
     _setEntry(key, value, ttlMs) {
         const now = Date.now();
@@ -256,7 +298,7 @@ export default class BaseCacheManager {
         this._insertHotCache(key, entry);
         if (this.stmtSet) {
             try {
-                this.stmtSet.run(key, JSON.stringify(value), entry.createdAt, entry.updatedAt, entry.expiresAt);
+                this._writeDiskRow(key, JSON.stringify(value), entry.createdAt, entry.updatedAt, entry.expiresAt);
             }
             catch (error) {
                 logger('error', this.cacheName, `SQLite set failed: ${getErrorMessage(error)}`);

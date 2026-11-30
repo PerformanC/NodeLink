@@ -920,8 +920,21 @@ export interface CredentialManager {
 export interface TrackCacheManager {
   /** Load cache from disk */
   load: () => Promise<void>
-  /** Lookup a cached entry */
-  get: <T = unknown>(source: string, identifier: string) => T | null
+  /** Lookup a cached entry, bypassing worker-local RAM when shared is true. */
+  get: <T = unknown>(
+    source: string,
+    identifier: string,
+    options?: { shared?: boolean }
+  ) => T | null
+  readonly supportsSharedUpdates: boolean
+  /** Atomically updates a shared entry with a synchronous callback. */
+  updateShared: <Value, Result>(
+    source: string,
+    identifier: string,
+    initial: Value,
+    update: (value: Value) => Result,
+    expiration: (value: Value) => number | null
+  ) => Result
   /** Store a cached entry */
   set: (
     source: string,

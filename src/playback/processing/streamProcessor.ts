@@ -326,6 +326,7 @@ type Mp4Audio = { stream: Readable; type: 'pcm' }
  * @param refresh - Resolves another URL for the same MP4 after a transient HTTP error.
  * @param resamplingQuality - Quality used to resample decoded AAC.
  * @param abortSignal - Cancellation signal for direct HTTP playback.
+ * @param useIndexedRanges - Enables the bounded, indexed range reader.
  * @returns 48 kHz stereo PCM, or null when the server ignores Range.
  */
 export async function openMp4HttpAudio(
@@ -334,7 +335,8 @@ export async function openMp4HttpAudio(
   seekSeconds = 0,
   refresh?: () => Promise<{ url: string; proxy?: HttpProxyConfig }>,
   resamplingQuality = 'fastest',
-  abortSignal?: AbortSignal
+  abortSignal?: AbortSignal,
+  useIndexedRanges = Boolean(abortSignal)
 ): Promise<Mp4Audio | null> {
   const controller = new AbortController()
   const signal = abortSignal
@@ -357,7 +359,8 @@ export async function openMp4HttpAudio(
             headers,
             streamOnly: true,
             proxy,
-            timeout: 20000
+            timeout: 20000,
+            signal
           })
         : fetch(url, {
             headers,
@@ -437,7 +440,7 @@ export async function openMp4HttpAudio(
     totalBytes,
     async (error, [start, length]) => {
       if (error) throw error
-      if (abortSignal && length > 4 * 1024 * 1024)
+      if (useIndexedRanges && length > 4 * 1024 * 1024)
         throw new Error('MP4 read exceeds the 4 MiB HTTP Range limit')
       if (readAudio) {
         const audio = await readAudio(start, length)
@@ -461,7 +464,8 @@ export async function openMp4HttpAudio(
   const indexedReader: Mp4Reader & {
     audioRanges?: Array<{ start: number; length: number }>
   } = reader
-  const ranges = abortSignal && !proxy ? indexedReader.audioRanges : undefined
+  const ranges =
+    useIndexedRanges && !proxy ? indexedReader.audioRanges : undefined
   if (ranges?.length)
     readAudio = createAudioRangeReader(url, ranges, totalBytes, signal)
   return createMp4Audio(reader, resamplingQuality, () => {

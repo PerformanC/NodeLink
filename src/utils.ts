@@ -6,6 +6,7 @@ import http2 from 'node:http2'
 import https from 'node:https'
 import os from 'node:os'
 import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { URL } from 'node:url'
 import util from 'node:util'
 import zlib from 'node:zlib'
@@ -1758,9 +1759,11 @@ async function _internalHttp1Request(
     maxResponseBodyBytes = DEFAULT_MAX_RESPONSE_BODY_BYTES,
     localAddress,
     agent: customAgent,
+    signal,
     _redirectsFollowed = 0
   } = options
 
+  signal?.throwIfAborted()
   const actualLocalAddress =
     localAddress ?? runtime.nodelink?.routePlanner?.getIP?.() ?? undefined
 
@@ -1817,7 +1820,8 @@ async function _internalHttp1Request(
     port: currentUrl.port || (isHttps ? 443 : 80),
     path: currentUrl.pathname + currentUrl.search,
     headers: reqHeaders,
-    localAddress: actualLocalAddress
+    localAddress: actualLocalAddress,
+    signal
   }
 
   return new Promise((resolve, reject) => {
@@ -2068,10 +2072,11 @@ async function http1makeRequest(
   urlString: string,
   options: HttpRequestOptions = {}
 ): Promise<HttpRequestResult> {
-  const { maxRetries = 3, proxy } = options
+  const { maxRetries = 3, proxy, signal } = options
   let attempt = 0
 
   while (true) {
+    signal?.throwIfAborted()
     try {
       let finalUrl = urlString
       const useReverseProxy = shouldUseReverseProxy(proxy)
@@ -2126,6 +2131,7 @@ async function http1makeRequest(
 
       return await _internalHttp1Request(finalUrl, newOptions)
     } catch (err) {
+      signal?.throwIfAborted()
       const error = err as NodeJS.ErrnoException
       const code = error.code ? String(error.code) : ''
       const isRetryable = [
@@ -2138,13 +2144,13 @@ async function http1makeRequest(
 
       if (isRetryable && attempt < maxRetries) {
         attempt++
-        const delay = 100 * 2 ** attempt
+        const retryDelay = 100 * 2 ** attempt
         logger(
           'warn',
           'Network',
-          `Request for ${urlString} failed with ${code}. Retrying in ${delay}ms... (Attempt ${attempt}/${maxRetries})`
+          `Request for ${urlString} failed with ${code}. Retrying in ${retryDelay}ms... (Attempt ${attempt}/${maxRetries})`
         )
-        await new Promise((resolve) => setTimeout(resolve, delay))
+        await delay(retryDelay, undefined, { signal })
       } else {
         throw error
       }

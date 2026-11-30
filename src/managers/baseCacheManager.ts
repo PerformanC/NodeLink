@@ -12,6 +12,13 @@ export type BaseCacheEntry<T> = {
   expiresAt: number | null
 }
 
+type StoredCacheRow = {
+  value: string
+  created_at: number
+  updated_at: number
+  expires_at: number | null
+}
+
 export type BaseCachePayload<T> = {
   version: number
   savedAt: number
@@ -301,8 +308,11 @@ export default abstract class BaseCacheManager<T = unknown> {
     this.cache.clear()
   }
 
-  protected _getValidEntry(key: string): BaseCacheEntry<T> | null {
-    const hot = this.cache.get(key)
+  protected _getValidEntry(
+    key: string,
+    shared = false
+  ): BaseCacheEntry<T> | null {
+    const hot = shared ? undefined : this.cache.get(key)
     if (hot) {
       if (hot.expiresAt && Date.now() > hot.expiresAt) {
         this.cache.delete(key)
@@ -317,20 +327,12 @@ export default abstract class BaseCacheManager<T = unknown> {
     if (!this.stmtGet) return null
 
     try {
-      const row = this.stmtGet.get(key) as
-        | {
-            value: string
-            created_at: number
-            updated_at: number
-            expires_at: number | null
-          }
-        | undefined
-
+      const row = this._readDiskRow(key)
       if (!row) return null
 
       const now = Date.now()
       if (row.expires_at && now > row.expires_at) {
-        this.stmtDelete?.run(key)
+        if (!shared) this.stmtDelete?.run(key)
         return null
       }
 
@@ -342,11 +344,73 @@ export default abstract class BaseCacheManager<T = unknown> {
         expiresAt: row.expires_at
       }
 
-      this._insertHotCache(key, entry)
+      if (!shared) this._insertHotCache(key, entry)
       return entry
     } catch {
       return null
     }
+  }
+
+  protected get _canUpdateSharedEntries(): boolean {
+    return !!(this.db && this.stmtGet && this.stmtSet)
+  }
+
+  /**
+   * Updates a disk-backed entry in one transaction, bypassing worker-local RAM.
+   * The callback must be synchronous and may mutate the supplied value.
+   */
+  protected _updateSharedEntry<Value, Result>(
+    key: string,
+    initial: Value,
+    update: (value: Value) => Result,
+    expiration: (value: Value) => number | null
+  ): Result {
+    const db = this.db
+    if (!db || !this._canUpdateSharedEntries)
+      throw new Error('Shared cache storage is unavailable')
+
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const now = Date.now()
+      const row = this._readDiskRow(key)
+      const current =
+        row && (row.expires_at === null || row.expires_at > now)
+          ? row
+          : undefined
+      const value = current ? (JSON.parse(current.value) as Value) : initial
+      const previous = current?.value ?? JSON.stringify(initial)
+      const result = update(value)
+      const serialized = JSON.stringify(value)
+      if (serialized !== previous) {
+        this._writeDiskRow(
+          key,
+          serialized,
+          current?.created_at ?? now,
+          now,
+          expiration(value)
+        )
+      }
+      db.exec('COMMIT')
+      this.cache.delete(key)
+      return result
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  private _readDiskRow(key: string): StoredCacheRow | undefined {
+    return this.stmtGet?.get(key) as StoredCacheRow | undefined
+  }
+
+  private _writeDiskRow(
+    key: string,
+    serialized: string,
+    createdAt: number,
+    updatedAt: number,
+    expiresAt: number | null
+  ): void {
+    this.stmtSet?.run(key, serialized, createdAt, updatedAt, expiresAt)
   }
 
   protected _setEntry(key: string, value: unknown, ttlMs?: number): void {
@@ -366,7 +430,7 @@ export default abstract class BaseCacheManager<T = unknown> {
 
     if (this.stmtSet) {
       try {
-        this.stmtSet.run(
+        this._writeDiskRow(
           key,
           JSON.stringify(value),
           entry.createdAt,

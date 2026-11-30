@@ -44,9 +44,8 @@ export default class TrackCacheManager extends BaseCacheManager {
      * @param source - Source name (e.g., "youtube").
      * @param identifier - Track identifier.
      */
-    get(source, identifier) {
-        const key = `${source}:${identifier}`;
-        const entry = this._getValidEntry(key);
+    get(source, identifier, options) {
+        const entry = this._getValidEntry(`${source}:${identifier}`, options?.shared);
         return entry ? entry.value : null;
     }
     /**
@@ -68,6 +67,13 @@ export default class TrackCacheManager extends BaseCacheManager {
     delete(source, identifier) {
         const key = `${source}:${identifier}`;
         return this._deleteEntry(key);
+    }
+    get supportsSharedUpdates() {
+        return this._canUpdateSharedEntries;
+    }
+    /** Atomically updates a track entry visible to all workers using this cache. */
+    updateShared(source, identifier, initial, update, expiration) {
+        return this._updateSharedEntry(`${source}:${identifier}`, initial, update, expiration);
     }
     static _resolveCacheOptions(options) {
         const playback = options.playback;

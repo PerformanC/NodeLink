@@ -128,6 +128,8 @@ export class Player {
     destroying = false;
     isUpdatingTrack = false;
     _isRestoring = false;
+    _playbackOpening;
+    _playbackRevision = 0;
     _isSeeking = false;
     _isStopping = false;
     _pausedAtPosition = undefined;
@@ -203,7 +205,8 @@ export class Player {
             guildId: this.guildId,
             player: this.toJSON()
         });
-        this.waitEvent = (event, filter, timeout = this.nodelink.options.playback.eventTimeoutMs ?? 15000, stream) => new Promise((resolve, reject) => {
+        this.waitEvent = (event, filter, timeout = this.nodelink.options.playback.eventTimeoutMs ?? 15000, stream, signal) => new Promise((resolve, reject) => {
+            signal?.throwIfAborted();
             logger('debug', 'Player', `waitEvent: Started waiting for '${event}' on guild ${this.guildId} (timeout: ${timeout}ms)`);
             const conn = this.connection;
             if (!conn) {
@@ -216,7 +219,12 @@ export class Player {
                 cleanup();
                 reject(error);
             };
+            const onAbort = () => {
+                cleanup();
+                reject(signal?.reason);
+            };
             const cleanup = () => {
+                signal?.removeEventListener('abort', onAbort);
                 clearTimeout(timeoutId);
                 conn.off(event, handler);
                 stream?.off('error', onStreamError);
@@ -236,6 +244,7 @@ export class Player {
                     ? { cause: 'VOICE_STATE_TIMEOUT' }
                     : undefined));
             }, timeout);
+            signal?.addEventListener('abort', onAbort, { once: true });
             conn.on(event, handler);
             stream?.once('error', onStreamError);
         });
@@ -718,6 +727,7 @@ export class Player {
      * Resets track and lyric state after a track ends.
      */
     _resetTrack() {
+        this._cancelPlaybackOpening();
         this._isStopping = false;
         this._destroyCrossfadeResources();
         this._crossfadePreparationSafetyMs = 0;
@@ -945,7 +955,7 @@ export class Player {
     /**
      * Fetches an audio resource for playback.
      */
-    async _fetchResource(info, urlData, startTime, returnPCM = false, float32PCMOutput = false, isBackgroundAnalysis = false) {
+    async _fetchResource(info, urlData, startTime, returnPCM = false, float32PCMOutput = false, isBackgroundAnalysis = false, signal) {
         if (this.nodelink.options?.playback.mix?.enabled !== false) {
             await this._ensureAudioMixer();
         }
@@ -996,7 +1006,14 @@ export class Player {
             extraData.isEncrypted === undefined) {
             extraData.isEncrypted = resolvedUrlData.isEncrypted;
         }
+        signal?.throwIfAborted();
+        if (signal && extraData.youtubePlayback)
+            extraData.signal = signal;
         const fetched = await this.nodelink.sources.getTrackStream(track, resolvedUrlData.url, resolvedUrlData.protocol, additionalData);
+        if (signal?.aborted) {
+            fetched.stream?.destroy();
+            signal.throwIfAborted();
+        }
         if (fetched.exception) {
             logger('error', 'Player', `Stream resource fetch failed for guild ${this.guildId}`, fetched.exception);
             return fetched;
@@ -1307,7 +1324,28 @@ export class Player {
     /**
      * Starts playback for the current track.
      */
+    _cancelPlaybackOpening() {
+        this._playbackRevision++;
+        this._playbackOpening?.abort();
+    }
     async _connectAndPlayStream(urlData, position, cleanupReason, fadingAction, playLogMessage, preserveQueuedCrossfade = false, suppressErrorEvents = false) {
+        this._playbackOpening?.abort();
+        const opening = new AbortController();
+        this._playbackOpening = opening;
+        try {
+            return await this._openAndPlayStream(opening.signal, urlData, position, cleanupReason, fadingAction, playLogMessage, preserveQueuedCrossfade, suppressErrorEvents);
+        }
+        catch (error) {
+            if (opening.signal.aborted)
+                return false;
+            throw error;
+        }
+        finally {
+            if (this._playbackOpening === opening)
+                this._playbackOpening = undefined;
+        }
+    }
+    async _openAndPlayStream(signal, urlData, position, cleanupReason, fadingAction, playLogMessage, preserveQueuedCrossfade, suppressErrorEvents) {
         if (!this.track)
             return false;
         const playbackTrack = this.track;
@@ -1320,13 +1358,15 @@ export class Player {
         if (!this._isVoiceReady()) {
             logger('debug', 'Player', `Waiting for voice connection to be ready for guild ${this.guildId}`);
             try {
-                await this.waitEvent('stateChange', (s) => s.status === 'connected' && !!this.connection?.udpInfo?.secretKey);
+                await this.waitEvent('stateChange', (s) => s.status === 'connected' && !!this.connection?.udpInfo?.secretKey, undefined, undefined, signal);
             }
             catch (err) {
+                if (signal.aborted)
+                    return false;
                 logger('warn', 'Player', `Timeout or error while waiting for voice connection on guild ${this.guildId}:`, err);
             }
         }
-        if (this.destroying || this.track !== playbackTrack)
+        if (signal.aborted || this.destroying || this.track !== playbackTrack)
             return false;
         if (!this.connection || !this._isVoiceReady()) {
             if (!suppressErrorEvents) {
@@ -1347,7 +1387,7 @@ export class Player {
         const seekUrl = seekEligible ? urlData.url : undefined;
         if (seekUrl) {
             await getStreamProcessor();
-            if (this.destroying || this.track !== playbackTrack)
+            if (signal.aborted || this.destroying || this.track !== playbackTrack)
                 return false;
         }
         let resource;
@@ -1358,7 +1398,7 @@ export class Player {
             const seekResult = await createSeekeableAudioResource(this.guildId, seekUrl, position, this.track?.endTime, this.nodelink, this.filters, this, this.volumePercent / 100, !isVolProtectedSupport ? null : this.audioMixer, false, this.loudnessNormalizer, this._getCrossfadeConfig() !== null, !isVolProtectedSupport
                 ? 'legacy'
                 : this.getAudioProcessingMode(playbackTrack.info));
-            if (this.destroying || this.track !== playbackTrack) {
+            if (signal.aborted || this.destroying || this.track !== playbackTrack) {
                 if (!('exception' in seekResult))
                     seekResult.destroy();
                 return false;
@@ -1371,8 +1411,8 @@ export class Player {
             }
         }
         if (!resource) {
-            const fetched = await this._fetchResource(this.track.info, urlData, position);
-            if (this.destroying || this.track !== playbackTrack) {
+            const fetched = await this._fetchResource(this.track.info, urlData, position, false, false, false, signal);
+            if (signal.aborted || this.destroying || this.track !== playbackTrack) {
                 if (!('exception' in fetched))
                     fetched.stream.destroy();
                 return false;
@@ -1403,8 +1443,8 @@ export class Player {
                 fadeTo: (volume, durationMs, curve) => resource.fadeTo?.(volume, durationMs, curve)
             });
         }
-        await this.waitEvent('playerStateChange', (s) => s.status === 'playing', undefined, resource.stream ?? undefined);
-        if (this.destroying || this.track !== playbackTrack)
+        await this.waitEvent('playerStateChange', (s) => s.status === 'playing', undefined, resource.stream ?? undefined, signal);
+        if (signal.aborted || this.destroying || this.track !== playbackTrack)
             return false;
         this._lyricsBasePosition = position;
         this._lyricsBasePackets = this.connection?.statistics?.packetsExpected ?? 0;
@@ -1414,6 +1454,10 @@ export class Player {
         if (!this.track)
             return false;
         const playbackTrack = this.track;
+        const revision = this._playbackRevision;
+        const isStale = () => this.destroying ||
+            this.track !== playbackTrack ||
+            revision !== this._playbackRevision;
         const trackInfo = {
             ...this.track.info,
             audioTrackId: this.track.audioTrackId
@@ -1421,12 +1465,12 @@ export class Player {
         const urlData = await this.nodelink.sources
             .getTrackUrl(trackInfo, undefined, this._isRecovering)
             .catch((error) => {
-            if (this.destroying || this.track !== playbackTrack)
+            if (isStale())
                 return null;
             throw error;
         });
         /* INFO: URL resolution may finish after a replacement track has already started. */
-        if (!urlData || this.destroying || this.track !== playbackTrack)
+        if (!urlData || isStale())
             return false;
         if (urlData.newTrack?.info &&
             urlData.newTrack.info.identifier !== trackInfo.identifier) {
@@ -1445,11 +1489,11 @@ export class Player {
             return false;
         }
         const result = await this._connectAndPlayStream(urlData, startTime, 'start-playback', 'trackStartArm', `Playing resource for guild ${this.guildId}`).catch((error) => {
-            if (this.destroying || this.track !== playbackTrack)
+            if (isStale())
                 return false;
             throw error;
         });
-        if (this.destroying || this.track !== playbackTrack || !result)
+        if (isStale() || !result)
             return false;
         this._fading('trackEndSchedule', { startPosition: startTime || 0 });
         this._stuckTime = 0;
@@ -1465,11 +1509,11 @@ export class Player {
             if (this.sponsorBlock.enabled) {
                 logger('debug', 'Player', `[SponsorBlock][${this.guildId}] Initiating segment fetch for video ${videoId}`);
                 const { fetchSponsorBlockSegments } = await import('../utils.js');
-                if (this.destroying || this.track !== playbackTrack)
+                if (isStale())
                     return false;
                 fetchSponsorBlockSegments(videoId, this.sponsorBlock.categories, this.sponsorBlock.actionTypes, sbConfig?.api)
                     .then((segments) => {
-                    if (this.destroying || this.track !== playbackTrack) {
+                    if (isStale()) {
                         logger('debug', 'Player', `[SponsorBlock][${this.guildId}] Ignoring fetched segments for ${videoId} (track changed or player destroyed)`);
                         return;
                     }
@@ -1524,6 +1568,7 @@ export class Player {
                     endTime,
                     track: info
                 });
+                this._cancelPlaybackOpening();
                 if (this.track) {
                     this._emitTrackEnd(EndReasons.REPLACED);
                     this._cleanupCurrentAudioStream('track-replaced');
@@ -1599,6 +1644,11 @@ export class Player {
         if (seekPosition < 0 ||
             (this.track.info.length > 0 && seekPosition > this.track.info.length))
             return false;
+        this._cancelPlaybackOpening();
+        const revision = this._playbackRevision;
+        const isStale = () => this.destroying ||
+            this.track !== seekTrack ||
+            revision !== this._playbackRevision;
         this._isSeeking = true;
         try {
             const sourceName = this.track.info.sourceName;
@@ -1609,7 +1659,7 @@ export class Player {
             if (!this.streamInfo?.url) {
                 logger('debug', 'Player', 'No stream info URL available for seek. awaiting getTrackUrl.');
                 await sleep(1600);
-                if (this.destroying || this.track !== seekTrack)
+                if (isStale())
                     return false;
                 if (!this.streamInfo?.url) {
                     logger('debug', 'Player', 'Still no stream info URL available for seek.');
@@ -1619,7 +1669,7 @@ export class Player {
                             audioTrackId: this.track.audioTrackId
                         };
                         const urlData = await this.nodelink.sources.getTrackUrl(trackInfo);
-                        if (this.destroying || this.track !== seekTrack)
+                        if (isStale())
                             return false;
                         this.streamInfo = { ...urlData, trackInfo: this.track.info };
                         logger('debug', 'Player', 'Fetched stream info URL for seek after wait.');
@@ -1652,7 +1702,7 @@ export class Player {
             }
             const startPosition = this._realPosition();
             const result = await seekPromise;
-            if (this.destroying || this.track !== seekTrack)
+            if (isStale())
                 return false;
             if (result) {
                 this.emitEvent(GatewayEvents.SEEK, {
@@ -1698,14 +1748,14 @@ export class Player {
             return result;
         }
         catch (e) {
-            if (this.destroying || this.track !== seekTrack)
+            if (isStale())
                 return false;
             logger('error', 'Player', `Seek failed for guild ${this.guildId}`, e);
             this._onError(e);
             return false;
         }
         finally {
-            if (this.track === seekTrack)
+            if (!isStale())
                 this._isSeeking = false;
         }
     }
@@ -1716,6 +1766,10 @@ export class Player {
         if (!this.track)
             return false;
         const seekTrack = this.track;
+        const revision = this._playbackRevision;
+        const isStale = () => this.destroying ||
+            this.track !== seekTrack ||
+            revision !== this._playbackRevision;
         logger('debug', 'Player', `Seeking using source (native) to ${position}ms for guild ${this.guildId}`);
         this.position = position;
         this.track.endTime = endTime;
@@ -1724,7 +1778,7 @@ export class Player {
         if (this.streamInfo?.protocol === 'sabr' && this.connection?.audioStream) {
             const inputStream = this.connection.audioStream?.pipes?.[0];
             const previousSession = await inputStream?.beginSeekHandoff?.();
-            if (this.destroying || this.track !== seekTrack) {
+            if (isStale()) {
                 inputStream?.cancelSeekHandoff?.();
                 return false;
             }
@@ -1763,14 +1817,14 @@ export class Player {
             this.streamInfo?.url) {
             const cachedUrlData = this.streamInfo;
             const cachedResult = await this._connectAndPlayStream(cachedUrlData, position, 'source-seek', 'seekPrepare', `Playing resource for guild ${this.guildId} after source seek (cached URL)`, true, true);
-            if (this.destroying || this.track !== seekTrack)
+            if (isStale())
                 return false;
             if (cachedResult)
                 return true;
             logger('debug', 'Player', `Cached URL seek failed for guild ${this.guildId}, resolving fresh URL`);
         }
         const urlData = reuseUrlData || (await this.nodelink.sources.getTrackUrl(trackInfo));
-        if (this.destroying || this.track !== seekTrack) {
+        if (isStale()) {
             seekHandoff?.cancelSeekHandoff();
             return false;
         }
@@ -1783,7 +1837,7 @@ export class Player {
         }
         try {
             const result = await this._connectAndPlayStream(urlData, position, 'source-seek', 'seekPrepare', `Playing resource for guild ${this.guildId} after source seek`, true);
-            if (this.destroying || this.track !== seekTrack) {
+            if (isStale()) {
                 seekHandoff?.cancelSeekHandoff();
                 return false;
             }
@@ -2017,6 +2071,7 @@ export class Player {
                 logger('debug', 'Player', `[Action: stop] Aborted for guild ${this.guildId}: destroying=${this.destroying}, hasTrack=${!!this.track}`);
                 return false;
             }
+            this._cancelPlaybackOpening();
             if (this.nextResource || this.nextResourceIsCrossfade) {
                 if (this.nextResourceIsCrossfade) {
                     this._getAudioStream()?.clearCrossfade?.();
@@ -2599,6 +2654,7 @@ export class Player {
         if (this.destroying)
             return;
         this.destroying = true;
+        this._cancelPlaybackOpening();
         if (this.connection) {
             try {
                 this.connection.removeListener('stateChange', this._connStateHandler);

@@ -45,12 +45,14 @@ export default class SegmentFetcher {
     proxy;
     onResolveUrl;
     keyMap;
+    signal;
     /**
      * Creates a new SegmentFetcher.
      *
      * @param options - Configuration options for the fetcher.
      */
-    constructor(options = {}) {
+    constructor(options = {}, signal) {
+        this.signal = signal;
         this.headers = options.headers || {};
         this.localAddress = options.localAddress || null;
         this.proxy = options.network?.proxy || options.proxy || null;
@@ -78,6 +80,7 @@ export default class SegmentFetcher {
         const { body, error, statusCode } = await http1makeRequest(url, {
             headers: this.headers,
             responseType: 'buffer',
+            signal: this.signal,
             localAddress: this.localAddress ?? undefined,
             proxy: this.proxy ?? undefined
         });
@@ -114,6 +117,7 @@ export default class SegmentFetcher {
         const { body, error, statusCode } = await http1makeRequest(mapInfo.uri, {
             headers,
             responseType: 'buffer',
+            signal: this.signal,
             localAddress: this.localAddress ?? undefined,
             proxy: this.proxy ?? undefined
         });
@@ -157,6 +161,7 @@ export default class SegmentFetcher {
             headers,
             responseType: options.stream ? undefined : 'buffer',
             streamOnly: options.stream,
+            signal: this.signal,
             localAddress: this.localAddress ?? undefined,
             proxy: this.proxy ?? undefined,
             timeout: 15000

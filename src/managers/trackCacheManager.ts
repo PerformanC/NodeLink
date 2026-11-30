@@ -59,9 +59,15 @@ export default class TrackCacheManager extends BaseCacheManager<unknown> {
    * @param source - Source name (e.g., "youtube").
    * @param identifier - Track identifier.
    */
-  get<T = unknown>(source: string, identifier: string): T | null {
-    const key = `${source}:${identifier}`
-    const entry = this._getValidEntry(key)
+  get<T = unknown>(
+    source: string,
+    identifier: string,
+    options?: { shared?: boolean }
+  ): T | null {
+    const entry = this._getValidEntry(
+      `${source}:${identifier}`,
+      options?.shared
+    )
     return entry ? (entry.value as T) : null
   }
 
@@ -90,6 +96,26 @@ export default class TrackCacheManager extends BaseCacheManager<unknown> {
   delete(source: string, identifier: string): boolean {
     const key = `${source}:${identifier}`
     return this._deleteEntry(key)
+  }
+
+  get supportsSharedUpdates(): boolean {
+    return this._canUpdateSharedEntries
+  }
+
+  /** Atomically updates a track entry visible to all workers using this cache. */
+  updateShared<Value, Result>(
+    source: string,
+    identifier: string,
+    initial: Value,
+    update: (value: Value) => Result,
+    expiration: (value: Value) => number | null
+  ): Result {
+    return this._updateSharedEntry(
+      `${source}:${identifier}`,
+      initial,
+      update,
+      expiration
+    )
   }
 
   private static _resolveCacheOptions(options: NodelinkConfig): {

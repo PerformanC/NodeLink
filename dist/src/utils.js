@@ -6,6 +6,7 @@ import http2 from 'node:http2';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { URL } from 'node:url';
 import util from 'node:util';
 import zlib from 'node:zlib';
@@ -1438,7 +1439,8 @@ const gzipAsync = util.promisify(zlib.gzip);
  * @internal
  */
 async function _internalHttp1Request(urlString, options = {}) {
-    const { method = 'GET', headers: customHeaders = {}, body, timeout = Math.max(1, options.timeout ?? 30000), streamOnly = false, disableBodyCompression = false, maxRedirects = DEFAULT_MAX_REDIRECTS, maxResponseBodyBytes = DEFAULT_MAX_RESPONSE_BODY_BYTES, localAddress, agent: customAgent, _redirectsFollowed = 0 } = options;
+    const { method = 'GET', headers: customHeaders = {}, body, timeout = Math.max(1, options.timeout ?? 30000), streamOnly = false, disableBodyCompression = false, maxRedirects = DEFAULT_MAX_REDIRECTS, maxResponseBodyBytes = DEFAULT_MAX_RESPONSE_BODY_BYTES, localAddress, agent: customAgent, signal, _redirectsFollowed = 0 } = options;
+    signal?.throwIfAborted();
     const actualLocalAddress = localAddress ?? runtime.nodelink?.routePlanner?.getIP?.() ?? undefined;
     if (_redirectsFollowed > maxRedirects) {
         throw new Error(`Too many redirects (${maxRedirects}) for ${urlString}`);
@@ -1488,7 +1490,8 @@ async function _internalHttp1Request(urlString, options = {}) {
         port: currentUrl.port || (isHttps ? 443 : 80),
         path: currentUrl.pathname + currentUrl.search,
         headers: reqHeaders,
-        localAddress: actualLocalAddress
+        localAddress: actualLocalAddress,
+        signal
     };
     return new Promise((resolve, reject) => {
         let req;
@@ -1703,9 +1706,10 @@ async function _internalHttp1Request(urlString, options = {}) {
  * @public
  */
 async function http1makeRequest(urlString, options = {}) {
-    const { maxRetries = 3, proxy } = options;
+    const { maxRetries = 3, proxy, signal } = options;
     let attempt = 0;
     while (true) {
+        signal?.throwIfAborted();
         try {
             let finalUrl = urlString;
             const useReverseProxy = shouldUseReverseProxy(proxy);
@@ -1745,6 +1749,7 @@ async function http1makeRequest(urlString, options = {}) {
             return await _internalHttp1Request(finalUrl, newOptions);
         }
         catch (err) {
+            signal?.throwIfAborted();
             const error = err;
             const code = error.code ? String(error.code) : '';
             const isRetryable = [
@@ -1756,9 +1761,9 @@ async function http1makeRequest(urlString, options = {}) {
             ].includes(code);
             if (isRetryable && attempt < maxRetries) {
                 attempt++;
-                const delay = 100 * 2 ** attempt;
-                logger('warn', 'Network', `Request for ${urlString} failed with ${code}. Retrying in ${delay}ms... (Attempt ${attempt}/${maxRetries})`);
-                await new Promise((resolve) => setTimeout(resolve, delay));
+                const retryDelay = 100 * 2 ** attempt;
+                logger('warn', 'Network', `Request for ${urlString} failed with ${code}. Retrying in ${retryDelay}ms... (Attempt ${attempt}/${maxRetries})`);
+                await delay(retryDelay, undefined, { signal });
             }
             else {
                 throw error;
