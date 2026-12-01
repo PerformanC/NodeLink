@@ -146,12 +146,22 @@ function resolveTiming(element: Element, parent: Timing): Timing | undefined {
   const start =
     begin === undefined
       ? parent.start
-      : Math.max(parent.start ?? 0, origin + begin)
-  const ends = [
-    parent.end,
+      : absolute
+        ? origin + begin
+        : Math.max(parent.start ?? 0, origin + begin)
+  const ownEnds = [
     ownEnd === undefined ? undefined : origin + ownEnd,
     duration === undefined ? undefined : (start ?? origin) + duration
   ].filter((value): value is number => value !== undefined)
+  const ends = absolute
+    ? ownEnds.length
+      ? ownEnds
+      : parent.end !== undefined
+        ? [parent.end]
+        : []
+    : [parent.end, ...ownEnds].filter(
+        (value): value is number => value !== undefined
+      )
   const end = ends.length ? Math.min(...ends) : undefined
   if (
     (start !== undefined && !Number.isSafeInteger(start)) ||
