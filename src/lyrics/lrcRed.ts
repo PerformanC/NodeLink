@@ -1,3 +1,4 @@
+import { parseTtmlTime } from '../modules/ttmlLyrics.ts'
 import type {
   LyricsLine,
   LyricsResult,
@@ -59,7 +60,7 @@ export default class LrcRedLyrics {
       this.nodelink.proxyManager?.report?.(proxy.url, success, statusCode)
   }
 
-  private _parseTtml(ttml: string): LyricsLine[] {
+  private _parseTtml(ttml: string) {
     const decode = (value: string): string =>
       value.replace(
         /&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos);/gi,
@@ -79,41 +80,15 @@ export default class LrcRedLyrics {
           return Number.isFinite(code) ? String.fromCodePoint(code) : entity
         }
       )
-    const timeMs = (value?: string): number | null => {
-      if (!value) return null
-      const raw = value.trim()
-      if (/^\d+(?:\.\d+)?ms$/i.test(raw))
-        return Math.round(Number.parseFloat(raw))
-      if (/^\d+(?:\.\d+)?s$/i.test(raw))
-        return Math.round(Number.parseFloat(raw) * 1000)
-      const parts = raw.split(':').map(Number)
-      if (parts.some((part) => !Number.isFinite(part))) return null
-      const [hoursOrMinutes, minutesOrSeconds, seconds] = parts
-      if (
-        parts.length === 2 &&
-        hoursOrMinutes !== undefined &&
-        minutesOrSeconds !== undefined
-      )
-        return Math.round((hoursOrMinutes * 60 + minutesOrSeconds) * 1000)
-      if (
-        parts.length === 3 &&
-        hoursOrMinutes !== undefined &&
-        minutesOrSeconds !== undefined &&
-        seconds !== undefined
-      )
-        return Math.round(
-          (hoursOrMinutes * 3600 + minutesOrSeconds * 60 + seconds) * 1000
-        )
-      return null
-    }
+    let allLinesTimed = true
     const lines: LyricsLine[] = []
     const paragraphs = /<p\b([^>]*)>([\s\S]*?)<\/p>/gi
     let paragraph = paragraphs.exec(ttml)
     while (paragraph) {
       const attrs = paragraph[1] ?? ''
       const body = paragraph[2] ?? ''
-      const start = timeMs(attrs.match(/\bbegin=["']([^"']+)["']/i)?.[1]) ?? 0
-      const end = timeMs(attrs.match(/\bend=["']([^"']+)["']/i)?.[1])
+      const start = parseTtmlTime(attrs.match(/\bbegin=["']([^"']+)["']/i)?.[1])
+      const end = parseTtmlTime(attrs.match(/\bend=["']([^"']+)["']/i)?.[1])
       const words: Array<{ text: string; time: number; duration: number }> = []
       let text = ''
       let cursor = 0
@@ -123,17 +98,17 @@ export default class LrcRedLyrics {
         text += decode(body.slice(cursor, span.index).replace(/<[^>]+>/g, ''))
         const wordText = decode((span[2] ?? '').replace(/<[^>]+>/g, '')).trim()
         const spanAttrs = span[1] ?? ''
-        const wordStart = timeMs(
+        const wordStart = parseTtmlTime(
           spanAttrs.match(/\bbegin=["']([^"']+)["']/i)?.[1]
         )
-        const wordEnd = timeMs(spanAttrs.match(/\bend=["']([^"']+)["']/i)?.[1])
+        const wordEnd = parseTtmlTime(spanAttrs.match(/\bend=["']([^"']+)["']/i)?.[1])
         if (wordText) {
           text += wordText
-          if (wordStart !== null)
+          if (wordStart !== undefined)
             words.push({
               text: wordText,
               time: wordStart,
-              duration: wordEnd === null ? 0 : Math.max(0, wordEnd - wordStart)
+              duration: wordEnd === undefined ? 0 : Math.max(0, wordEnd - wordStart)
             })
         }
         cursor = span.index + span[0].length
@@ -141,16 +116,24 @@ export default class LrcRedLyrics {
       }
       text += decode(body.slice(cursor).replace(/<[^>]+>/g, ''))
       text = text.replace(/\s+/g, ' ').trim()
-      if (text)
+      if (text) {
+        const lineStart = start ?? words[0]?.time
+        if (lineStart === undefined) allLinesTimed = false
         lines.push({
           text,
-          time: start,
-          duration: end === null ? 0 : Math.max(0, end - start),
+          time: lineStart ?? 0,
+          duration: end === undefined || lineStart === undefined ? 0 : Math.max(0, end - lineStart),
           ...(words.length ? { words } : {})
         })
+      }
       paragraph = paragraphs.exec(ttml)
     }
-    return lines.sort((left, right) => left.time - right.time)
+    const synced = allLinesTimed && lines.some(line =>
+      line.time > 0 || line.duration > 0 ||
+      line.words?.some(word => Number(word.time) > 0 || Number(word.duration) > 0)
+    )
+    if (synced) lines.sort((left, right) => left.time - right.time)
+    return { lines, synced }
   }
 
   async setup(): Promise<boolean> {
@@ -228,13 +211,13 @@ export default class LrcRedLyrics {
         return { loadType: 'empty', data: {} }
       }
       this._reportProxy(proxy, true, lyricsResponse.statusCode ?? 200)
-      const lines = this._parseTtml(lyricsResponse.body)
+      const { lines, synced } = this._parseTtml(lyricsResponse.body)
       if (!lines.length) return { loadType: 'empty', data: {} }
       return {
         loadType: 'lyrics',
         data: {
           name: detail.title ?? track.title,
-          synced: true,
+          synced,
           lines,
           attribution: {
             name: 'lrc.red',
