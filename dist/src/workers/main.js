@@ -1015,6 +1015,27 @@ if (eventSocketPath)
     connectEventSocket();
 if (commandSocketPath)
     connectCommandSocket();
+function createWorkerSession(sessionId, guildId, userId) {
+    return {
+        id: sessionId,
+        userId,
+        isPaused: false,
+        eventQueue: [],
+        socket: {
+            send(data) {
+                const payload = { sessionId, guildId, data };
+                if (eventSocket && !eventSocket.destroyed) {
+                    sendEventFrame(3, payload);
+                }
+                else if (process.connected) {
+                    sendProcessMessage({ type: 'playerEvent', payload }, (error) => {
+                        logger('error', 'Worker-IPC', `Failed to send playerEvent for guild ${guildId}: ${getErrorMessage(error)}`);
+                    });
+                }
+            }
+        }
+    };
+}
 /**
  * Send a V8-serialized event frame to the master process.
  */
@@ -1604,31 +1625,10 @@ async function processQueue(queueKey) {
                     result = { created: false, reason: 'Player already exists' };
                     break;
                 }
-                const mockSession = {
-                    id: sessionId,
-                    userId,
-                    isPaused: false,
-                    eventQueue: [],
-                    socket: {
-                        send: (data) => {
-                            if (eventSocket && !eventSocket.destroyed) {
-                                sendEventFrame(3, { sessionId, guildId, data });
-                            }
-                            else if (process.connected) {
-                                sendProcessMessage({
-                                    type: 'playerEvent',
-                                    payload: { sessionId, guildId, data }
-                                }, (e) => {
-                                    logger('error', 'Worker-IPC', `Failed to send playerEvent for guild ${guildId}: ${getErrorMessage(e)}`);
-                                });
-                            }
-                        }
-                    }
-                };
                 const PlayerClass = await getPlayerClass();
                 const player = new PlayerClass({
                     nodelink: nodelink,
-                    session: mockSession,
+                    session: createWorkerSession(sessionId, guildId, userId),
                     guildId,
                     audioProcessingMode
                 });
@@ -1677,31 +1677,10 @@ async function processQueue(queueKey) {
                 const { guildId, sessionId, userId, track, position, isPaused, volume, filters, voice } = snapshot;
                 const playerKey = `${sessionId}:${guildId}`;
                 logger('info', 'Worker', `Restoring player for guild ${guildId} (session: ${sessionId}) (position: ${position}ms, paused: ${isPaused})`);
-                const mockSession = {
-                    id: sessionId,
-                    userId,
-                    isPaused: false,
-                    eventQueue: [],
-                    socket: {
-                        send: (data) => {
-                            if (eventSocket && !eventSocket.destroyed) {
-                                sendEventFrame(3, { sessionId, guildId, data });
-                            }
-                            else if (process.connected) {
-                                sendProcessMessage({
-                                    type: 'playerEvent',
-                                    payload: { sessionId, guildId, data }
-                                }, (e) => {
-                                    logger('error', 'Worker-IPC', `Failed to send playerEvent for guild ${guildId}: ${getErrorMessage(e)}`);
-                                });
-                            }
-                        }
-                    }
-                };
                 const PlayerClass = await getPlayerClass();
                 const player = new PlayerClass({
                     nodelink: nodelink,
-                    session: mockSession,
+                    session: createWorkerSession(sessionId, guildId, userId),
                     guildId
                 });
                 player._isRestoring = true;

@@ -3,6 +3,7 @@ import type { Readable, TransformCallback } from 'node:stream'
 import { Transform } from 'node:stream'
 import type {
   FetchSegmentOptions,
+  HLSByteRange,
   HLSSegment,
   HLSSegmentKey,
   HLSSegmentMap,
@@ -82,6 +83,17 @@ export default class SegmentFetcher {
     this.keyMap = new Map()
   }
 
+  private headersForRange(
+    byteRange?: HLSByteRange | null
+  ): Record<string, string> {
+    const headers = { ...this.headers }
+    if (byteRange) {
+      const { offset, length } = byteRange
+      headers.Range = `bytes=${offset}-${offset + length - 1}`
+    }
+    return headers
+  }
+
   /**
    * Fetches an encryption key.
    *
@@ -139,16 +151,8 @@ export default class SegmentFetcher {
   ): Promise<Buffer | null> {
     if (!mapInfo?.uri) return null
 
-    const headers: Record<string, string> & { Range?: string } = {
-      ...this.headers
-    }
-    if (mapInfo.byteRange) {
-      const end = mapInfo.byteRange.offset + mapInfo.byteRange.length - 1
-      headers.Range = `bytes=${mapInfo.byteRange.offset}-${end}`
-    }
-
     const { body, error, statusCode } = await http1makeRequest(mapInfo.uri, {
-      headers,
+      headers: this.headersForRange(mapInfo.byteRange),
       responseType: 'buffer',
       signal: this.signal,
       localAddress: this.localAddress ?? undefined,
@@ -191,16 +195,8 @@ export default class SegmentFetcher {
       if (resolved) url = resolved
     }
 
-    const headers: Record<string, string> & { Range?: string } = {
-      ...this.headers
-    }
-    if (segment.byteRange) {
-      const end = segment.byteRange.offset + segment.byteRange.length - 1
-      headers.Range = `bytes=${segment.byteRange.offset}-${end}`
-    }
-
     const { body, stream, error, statusCode } = await http1makeRequest(url, {
-      headers,
+      headers: this.headersForRange(segment.byteRange),
       responseType: options.stream ? undefined : 'buffer',
       streamOnly: options.stream,
       signal: this.signal,

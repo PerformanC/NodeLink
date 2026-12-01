@@ -86,6 +86,63 @@ const buildWorkerExecArgv = (config = null) => {
     }
     return Array.from(args);
 };
+function readSocketFrames(socket, onFrame) {
+    const frameChunks = [];
+    let frameBytes = 0;
+    const peekBytes = (count) => {
+        const first = frameChunks[0];
+        if (first && first.length >= count)
+            return first.subarray(0, count);
+        const out = Buffer.allocUnsafe(count);
+        let offset = 0;
+        for (const piece of frameChunks) {
+            const take = Math.min(piece.length, count - offset);
+            piece.copy(out, offset, 0, take);
+            offset += take;
+            if (offset >= count)
+                break;
+        }
+        return out;
+    };
+    const readBytes = (count) => {
+        const out = Buffer.allocUnsafe(count);
+        let offset = 0;
+        while (offset < count) {
+            const piece = frameChunks[0];
+            if (!piece)
+                break;
+            const take = Math.min(piece.length, count - offset);
+            piece.copy(out, offset, 0, take);
+            offset += take;
+            if (take === piece.length)
+                frameChunks.shift();
+            else
+                frameChunks[0] = piece.subarray(take);
+        }
+        frameBytes = Math.max(0, frameBytes - count);
+        return out;
+    };
+    socket.on('data', (chunk) => {
+        const chunkBuffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        if (!chunkBuffer.length)
+            return;
+        frameChunks.push(chunkBuffer);
+        frameBytes += chunkBuffer.length;
+        while (frameBytes >= 6) {
+            const header = peekBytes(6);
+            const idSize = header.readUInt8(0);
+            const type = header.readUInt8(1);
+            const payloadSize = header.readUInt32BE(2);
+            const totalSize = 6 + idSize + payloadSize;
+            if (frameBytes < totalSize)
+                break;
+            const frame = readBytes(totalSize);
+            const id = frame.toString('utf8', 6, 6 + idSize);
+            const payload = frame.subarray(6 + idSize);
+            onFrame(type, id, payload);
+        }
+    });
+}
 export default class WorkerManager {
     config;
     workers;
@@ -459,123 +516,71 @@ export default class WorkerManager {
         this._safeUnlinkSocketPath(this.socketPath);
         this.server = net.createServer((socket) => {
             const eventSocket = socket;
-            const frameChunks = [];
-            let frameBytes = 0;
             socket.on('error', () => {
                 // Ignore per-connection transport errors (EPIPE/ECONNRESET).
             });
             socket.on('close', () => this._removeEventSocket(eventSocket));
-            const peekBytes = (count) => {
-                const first = frameChunks[0];
-                if (first && first.length >= count)
-                    return first.subarray(0, count);
-                const out = Buffer.allocUnsafe(count);
-                let offset = 0;
-                for (const piece of frameChunks) {
-                    const take = Math.min(piece.length, count - offset);
-                    piece.copy(out, offset, 0, take);
-                    offset += take;
-                    if (offset >= count)
-                        break;
-                }
-                return out;
-            };
-            const readBytes = (count) => {
-                const out = Buffer.allocUnsafe(count);
-                let offset = 0;
-                while (offset < count) {
-                    const piece = frameChunks[0];
-                    if (!piece)
-                        break;
-                    const take = Math.min(piece.length, count - offset);
-                    piece.copy(out, offset, 0, take);
-                    offset += take;
-                    if (take === piece.length)
-                        frameChunks.shift();
-                    else
-                        frameChunks[0] = piece.subarray(take);
-                }
-                frameBytes = Math.max(0, frameBytes - count);
-                return out;
-            };
-            socket.on('data', (chunk) => {
-                const chunkBuffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-                if (!chunkBuffer.length)
+            readSocketFrames(socket, (type, id, payload) => {
+                if (type === 5) {
+                    this._handleStreamChunk(id, payload);
                     return;
-                frameChunks.push(chunkBuffer);
-                frameBytes += chunkBuffer.length;
-                while (frameBytes >= 6) {
-                    const header = peekBytes(6);
-                    const idSize = header.readUInt8(0);
-                    const type = header.readUInt8(1);
-                    const payloadSize = header.readUInt32BE(2);
-                    const totalSize = 6 + idSize + payloadSize;
-                    if (frameBytes < totalSize)
-                        break;
-                    const frame = readBytes(totalSize);
-                    const id = frame.toString('utf8', 6, 6 + idSize);
-                    const payload = frame.subarray(6 + idSize);
-                    if (type === 5) {
-                        this._handleStreamChunk(id, payload);
-                        continue;
+                }
+                if (type === 6) {
+                    this._handleStreamEnd(id);
+                    return;
+                }
+                if (type === 7) {
+                    this._handleStreamError(id, payload.toString('utf8'));
+                    return;
+                }
+                if (type === 8) {
+                    const nodelink = getGlobalNodelink();
+                    if (nodelink?.handleVoiceFrame) {
+                        try {
+                            nodelink.handleVoiceFrame(payload);
+                        }
+                        catch { }
                     }
-                    if (type === 6) {
-                        this._handleStreamEnd(id);
-                        continue;
+                    return;
+                }
+                try {
+                    const data = v8.deserialize(payload);
+                    if (type === 0) {
+                        // Event socket hello - register socket to worker by PID
+                        if (isPidPacket(data))
+                            this._registerEventSocket(data.pid, eventSocket);
                     }
-                    if (type === 7) {
-                        this._handleStreamError(id, payload.toString('utf8'));
-                        continue;
-                    }
-                    if (type === 8) {
+                    else if (type === 3) {
+                        // playerEvent
                         const nodelink = getGlobalNodelink();
-                        if (nodelink?.handleVoiceFrame) {
-                            try {
-                                nodelink.handleVoiceFrame(payload);
-                            }
-                            catch { }
-                        }
-                        continue;
+                        if (nodelink)
+                            nodelink.handleIPCMessage({
+                                type: 'playerEvent',
+                                payload: data
+                            });
                     }
-                    try {
-                        const data = v8.deserialize(payload);
-                        if (type === 0) {
-                            // Event socket hello - register socket to worker by PID
-                            if (isPidPacket(data))
-                                this._registerEventSocket(data.pid, eventSocket);
-                        }
-                        else if (type === 3) {
-                            // playerEvent
-                            const nodelink = getGlobalNodelink();
-                            if (nodelink)
-                                nodelink.handleIPCMessage({
-                                    type: 'playerEvent',
-                                    payload: data
-                                });
-                        }
-                        else if (type === 4) {
-                            // workerStats - prefer socket-mapped worker ID over payload workerId
-                            if (isWorkerStatsPacket(data)) {
-                                const { workerId: payloadWorkerId, ...stats } = data;
-                                const resolvedWorkerId = eventSocket._workerId ?? payloadWorkerId;
-                                this.statsUpdateBatch.set(resolvedWorkerId, stats);
-                                if (!this.statsUpdateTimer) {
-                                    this.statsUpdateTimer = setTimeout(() => this._flushStatsUpdates(), 100);
-                                }
+                    else if (type === 4) {
+                        // workerStats - prefer socket-mapped worker ID over payload workerId
+                        if (isWorkerStatsPacket(data)) {
+                            const { workerId: payloadWorkerId, ...stats } = data;
+                            const resolvedWorkerId = eventSocket._workerId ?? payloadWorkerId;
+                            this.statsUpdateBatch.set(resolvedWorkerId, stats);
+                            if (!this.statsUpdateTimer) {
+                                this.statsUpdateTimer = setTimeout(() => this._flushStatsUpdates(), 100);
                             }
                         }
-                        else if (type === 9) {
-                            const nodelink = getGlobalNodelink();
-                            if (nodelink)
-                                nodelink.handleIPCMessage({
-                                    type: 'liveChatAction',
-                                    payload: data
-                                });
-                        }
                     }
-                    catch (e) {
-                        logger('error', 'Cluster', `Socket event parse error: ${getErrorMessage(e)}`);
+                    else if (type === 9) {
+                        const nodelink = getGlobalNodelink();
+                        if (nodelink)
+                            nodelink.handleIPCMessage({
+                                type: 'liveChatAction',
+                                payload: data
+                            });
                     }
+                }
+                catch (e) {
+                    logger('error', 'Cluster', `Socket event parse error: ${getErrorMessage(e)}`);
                 }
             });
         });
@@ -590,121 +595,69 @@ export default class WorkerManager {
         this._safeUnlinkSocketPath(this.commandSocketPath);
         this.commandServer = net.createServer((socket) => {
             const commandSocket = socket;
-            const frameChunks = [];
-            let frameBytes = 0;
-            const peekBytes = (count) => {
-                const first = frameChunks[0];
-                if (first && first.length >= count)
-                    return first.subarray(0, count);
-                const out = Buffer.allocUnsafe(count);
-                let offset = 0;
-                for (const piece of frameChunks) {
-                    const take = Math.min(piece.length, count - offset);
-                    piece.copy(out, offset, 0, take);
-                    offset += take;
-                    if (offset >= count)
-                        break;
-                }
-                return out;
-            };
-            const readBytes = (count) => {
-                const out = Buffer.allocUnsafe(count);
-                let offset = 0;
-                while (offset < count) {
-                    const piece = frameChunks[0];
-                    if (!piece)
-                        break;
-                    const take = Math.min(piece.length, count - offset);
-                    piece.copy(out, offset, 0, take);
-                    offset += take;
-                    if (take === piece.length)
-                        frameChunks.shift();
-                    else
-                        frameChunks[0] = piece.subarray(take);
-                }
-                frameBytes = Math.max(0, frameBytes - count);
-                return out;
-            };
-            socket.on('data', (chunk) => {
-                const chunkBuffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-                if (!chunkBuffer.length)
+            readSocketFrames(socket, (type, id, payload) => {
+                if (type === 0) {
+                    try {
+                        const data = v8.deserialize(payload);
+                        if (isPidPacket(data))
+                            this._registerCommandSocket(data.pid, commandSocket);
+                    }
+                    catch (e) {
+                        logger('error', 'Cluster', `Command socket hello parse error: ${getErrorMessage(e)}`);
+                    }
                     return;
-                frameChunks.push(chunkBuffer);
-                frameBytes += chunkBuffer.length;
-                while (frameBytes >= 6) {
-                    const header = peekBytes(6);
-                    const idSize = header.readUInt8(0);
-                    const type = header.readUInt8(1);
-                    const payloadSize = header.readUInt32BE(2);
-                    const totalSize = 6 + idSize + payloadSize;
-                    if (frameBytes < totalSize)
-                        break;
-                    const frame = readBytes(totalSize);
-                    const id = frame.toString('utf8', 6, 6 + idSize);
-                    const payload = frame.subarray(6 + idSize);
-                    if (type === 0) {
-                        try {
-                            const data = v8.deserialize(payload);
-                            if (isPidPacket(data))
-                                this._registerCommandSocket(data.pid, commandSocket);
-                        }
-                        catch (e) {
-                            logger('error', 'Cluster', `Command socket hello parse error: ${getErrorMessage(e)}`);
-                        }
-                        continue;
+                }
+                if (type === 2) {
+                    let result;
+                    try {
+                        result = v8.deserialize(payload);
                     }
-                    if (type === 2) {
-                        let result;
-                        try {
-                            result = v8.deserialize(payload);
-                        }
-                        catch {
-                            result = payload.toString('utf8');
-                        }
-                        this._handleCommandResponse(id, result);
-                        continue;
+                    catch {
+                        result = payload.toString('utf8');
                     }
-                    if (type === 3) {
-                        let errorMsg;
-                        try {
-                            errorMsg = v8.deserialize(payload);
-                        }
-                        catch {
-                            errorMsg = payload.toString('utf8');
-                        }
-                        this._handleCommandResponse(id, null, errorMsg);
-                        continue;
+                    this._handleCommandResponse(id, result);
+                    return;
+                }
+                if (type === 3) {
+                    let errorMsg;
+                    try {
+                        errorMsg = v8.deserialize(payload);
                     }
-                    if (type === 4) {
-                        try {
-                            const data = v8.deserialize(payload);
-                            const nodelink = getGlobalNodelink();
-                            const swm = nodelink?.sourceWorkerManager;
-                            const workerId = commandSocket._workerId;
-                            if (swm?.execute && workerId !== undefined) {
-                                logger('debug', 'Cluster', `Forwarding task '${data.task}' from playback worker ${workerId} to source worker`);
-                                swm
-                                    .execute(data.task, data.payload)
-                                    .then((res) => {
-                                    const resBuf = v8.serialize(res);
-                                    this._sendCommandSocketFrame(workerId, 2, id, resBuf);
-                                })
-                                    .catch((err) => {
-                                    const errBuf = v8.serialize(err.message);
-                                    this._sendCommandSocketFrame(workerId, 3, id, errBuf);
-                                });
-                            }
-                            else if (workerId !== undefined) {
-                                const errBuf = v8.serialize('SourceWorkerManager not available on master');
+                    catch {
+                        errorMsg = payload.toString('utf8');
+                    }
+                    this._handleCommandResponse(id, null, errorMsg);
+                    return;
+                }
+                if (type === 4) {
+                    try {
+                        const data = v8.deserialize(payload);
+                        const nodelink = getGlobalNodelink();
+                        const swm = nodelink?.sourceWorkerManager;
+                        const workerId = commandSocket._workerId;
+                        if (swm?.execute && workerId !== undefined) {
+                            logger('debug', 'Cluster', `Forwarding task '${data.task}' from playback worker ${workerId} to source worker`);
+                            swm
+                                .execute(data.task, data.payload)
+                                .then((res) => {
+                                const resBuf = v8.serialize(res);
+                                this._sendCommandSocketFrame(workerId, 2, id, resBuf);
+                            })
+                                .catch((err) => {
+                                const errBuf = v8.serialize(err.message);
                                 this._sendCommandSocketFrame(workerId, 3, id, errBuf);
-                            }
+                            });
                         }
-                        catch (e) {
-                            const workerId = commandSocket._workerId;
-                            if (workerId !== undefined) {
-                                const errBuf = v8.serialize(e.message);
-                                this._sendCommandSocketFrame(workerId, 3, id, errBuf);
-                            }
+                        else if (workerId !== undefined) {
+                            const errBuf = v8.serialize('SourceWorkerManager not available on master');
+                            this._sendCommandSocketFrame(workerId, 3, id, errBuf);
+                        }
+                    }
+                    catch (e) {
+                        const workerId = commandSocket._workerId;
+                        if (workerId !== undefined) {
+                            const errBuf = v8.serialize(e.message);
+                            this._sendCommandSocketFrame(workerId, 3, id, errBuf);
                         }
                     }
                 }

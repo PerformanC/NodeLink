@@ -67,12 +67,7 @@ export class AutoMixCacheManager {
             updatedAt: now,
             expiresAt: now + ttlMs
         };
-        if (this.analyses.size >= MAX_ANALYSES_ENTRIES) {
-            const oldestKey = this.analyses.keys().next().value;
-            if (oldestKey !== undefined)
-                this.analyses.delete(oldestKey);
-        }
-        this.analyses.set(trackId, record);
+        this.storeAnalysis(record);
     }
     getAnalysis(trackId) {
         const record = this.analyses.get(trackId);
@@ -101,12 +96,16 @@ export class AutoMixCacheManager {
             updatedAt: now,
             expiresAt
         };
+        this.storeAnalysis(record);
+    }
+    storeAnalysis(record) {
+        this.analyses.delete(record.trackId);
         if (this.analyses.size >= MAX_ANALYSES_ENTRIES) {
             const oldestKey = this.analyses.keys().next().value;
             if (oldestKey !== undefined)
                 this.analyses.delete(oldestKey);
         }
-        this.analyses.set(trackId, record);
+        this.analyses.set(record.trackId, record);
     }
     deleteAnalysis(trackId) {
         this.analyses.delete(trackId);

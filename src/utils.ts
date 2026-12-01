@@ -1734,6 +1734,30 @@ function resolveRedirect(
 
 const gzipAsync = util.promisify(zlib.gzip)
 
+async function parseResponseBody(
+  buffer: Buffer,
+  header: string | string[] | undefined
+): Promise<unknown> {
+  const text = buffer.toString('utf8')
+  const contentType = Array.isArray(header) ? header[0] : header
+  if (!text || !contentType?.toLowerCase().startsWith('application/json')) {
+    return text
+  }
+  if (text.length > 65536) await new Promise((resolve) => setImmediate(resolve))
+  try {
+    return JSON.parse(text)
+  } catch {
+    const trimmed = text.trim()
+    const newline = trimmed.indexOf('\n')
+    if (newline < 0) return text
+    try {
+      return JSON.parse(trimmed.slice(0, newline))
+    } catch {
+      return text
+    }
+  }
+}
+
 /**
  * Internal HTTP/1 request handler with redirect and decompression support.
  *
@@ -1989,35 +2013,10 @@ async function _internalHttp1Request(
             return
           }
 
-          const text = responseBuffer.toString('utf8')
-          const contentTypeHeader = respHeaders['content-type']
-          const contentType = Array.isArray(contentTypeHeader)
-            ? contentTypeHeader[0]
-            : contentTypeHeader || ''
-          const isJson = contentType
-            .toLowerCase()
-            .startsWith('application/json')
-          let responseBody: unknown = text
-          if (isJson && text) {
-            if (text.length > 65536) {
-              await new Promise((resolve) => setImmediate(resolve))
-            }
-            try {
-              responseBody = JSON.parse(text)
-            } catch {
-              const trimmed = text.trim()
-              const firstNewline = trimmed.indexOf('\n')
-              if (firstNewline !== -1) {
-                try {
-                  responseBody = JSON.parse(trimmed.slice(0, firstNewline))
-                } catch {
-                  responseBody = text
-                }
-              } else {
-                responseBody = text
-              }
-            }
-          }
+          const responseBody = await parseResponseBody(
+            responseBuffer,
+            respHeaders['content-type']
+          )
           resolve({
             statusCode,
             headers: respHeaders,
@@ -2530,36 +2529,10 @@ async function makeRequest(
               })
             }
 
-            const text = responseBuffer.toString()
-            const contentTypeHeader = headers['content-type']
-            const contentType = Array.isArray(contentTypeHeader)
-              ? contentTypeHeader[0]
-              : contentTypeHeader || ''
-            const isJson = contentType
-              .toLowerCase()
-              .startsWith('application/json')
-            let responseBody: unknown = text
-            if (isJson && text) {
-              if (text.length > 65536) {
-                await new Promise((resolve) => setImmediate(resolve))
-              }
-              try {
-                responseBody = JSON.parse(text)
-              } catch {
-                const trimmed = text.trim()
-                const firstNewline = trimmed.indexOf('\n')
-                if (firstNewline !== -1) {
-                  try {
-                    responseBody = JSON.parse(trimmed.slice(0, firstNewline))
-                  } catch {
-                    responseBody = text
-                  }
-                } else {
-                  responseBody = text
-                }
-              }
-            }
-
+            const responseBody = await parseResponseBody(
+              responseBuffer,
+              headers['content-type']
+            )
             if (loggingConfig.debug?.network) {
               const bodySnippet =
                 typeof responseBody === 'string'

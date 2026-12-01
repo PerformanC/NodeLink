@@ -163,20 +163,14 @@ export class LogSanitizer {
                     : '[REDACTED]';
                 return `${prefix}...${replacement}`;
             });
-            output = output.replace(BEARER_AUTH_REGEX, (_match, prefix, token) => {
-                const lead = token.slice(0, 4);
+            const maskAuthToken = (_match, prefix, token) => {
                 const replacement = isTrace
                     ? this.getTraceToken('token', token)
                     : '[REDACTED]';
-                return `${prefix}${lead}...${replacement}`;
-            });
-            output = output.replace(BASIC_AUTH_REGEX, (_match, prefix, token) => {
-                const lead = token.slice(0, 4);
-                const replacement = isTrace
-                    ? this.getTraceToken('token', token)
-                    : '[REDACTED]';
-                return `${prefix}${lead}...${replacement}`;
-            });
+                return `${prefix}${token.slice(0, 4)}...${replacement}`;
+            };
+            output = output.replace(BEARER_AUTH_REGEX, maskAuthToken);
+            output = output.replace(BASIC_AUTH_REGEX, maskAuthToken);
             output = output.replace(CLIENT_ID_REGEX, (_match, prefix, id, suffix) => {
                 const replacement = isTrace
                     ? this.getTraceToken('token', id)

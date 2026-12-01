@@ -1517,29 +1517,7 @@ if (isMainThread) {
       const isSabr = urlResult.protocol === 'sabr'
       const isLocal = sourceName === 'local'
 
-      if (payload?.passthrough) {
-        const additionalData = {
-          ...(urlResult.additionalData || {}),
-          startTime: payload?.position || 0,
-          position: payload?.position || 0
-        }
-
-        fetched =
-          (await nodelink.sources?.getTrackStream(
-            urlResult.newTrack?.info || trackInfo,
-            urlResult.url as string,
-            urlResult.protocol as string,
-            additionalData
-          )) || null
-
-        if (!fetched || fetched.exception || !fetched.stream) {
-          throw new Error(
-            fetched?.exception?.message || 'Failed to load stream'
-          )
-        }
-
-        pcmStream = fetched.stream as unknown as PCMStream
-      } else if (urlResult.url && !isHls && !isLocal && !isSabr) {
+      if (!payload?.passthrough && urlResult.url && !isHls && !isLocal && !isSabr) {
         const resource = await createSeekeableAudioResource(
           id,
           urlResult.url,
@@ -1577,21 +1555,25 @@ if (isMainThread) {
             additionalData
           )) || null
 
-        if (!fetched || fetched.exception) {
+        if (!fetched || fetched.exception || !fetched.stream) {
           throw new Error(
             fetched?.exception?.message || 'Failed to load stream'
           )
         }
 
-        pcmStream = createPCMStream(
-          id,
-          fetched.stream as NonNullable<typeof fetched.stream>,
-          fetched.type || (urlResult.format as string) || 'unknown',
-          nodelink as unknown as NodeLink,
-          (payload?.volume ?? 100) / 100,
-          payload?.filters || {},
-          nodelink.options.playback?.audio?.loudnessNormalizer ?? false
-        ) as unknown as PCMStream
+        if (payload?.passthrough) {
+          pcmStream = fetched.stream as unknown as PCMStream
+        } else {
+          pcmStream = createPCMStream(
+            id,
+            fetched.stream,
+            fetched.type || (urlResult.format as string) || 'unknown',
+            nodelink as unknown as NodeLink,
+            (payload?.volume ?? 100) / 100,
+            payload?.filters || {},
+            nodelink.options.playback?.audio?.loudnessNormalizer ?? false
+          ) as unknown as PCMStream
+        }
       }
 
       pcmStream.on('data', (chunk: Buffer) => {

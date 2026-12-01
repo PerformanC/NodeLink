@@ -584,6 +584,18 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
         destroyStream(pcmStream);
         destroyStream(fetchedStream);
     };
+    const acceptFetchedStream = (fetched) => {
+        if (clientClosed) {
+            if (fetched.stream)
+                destroyStream(fetched.stream);
+            return null;
+        }
+        if (fetched.exception || !fetched.stream) {
+            sendErrorResponse(req, res, 500, 'Internal Server Error', fetched.exception?.message || 'Failed to fetch stream', parsedUrl.pathname);
+            return null;
+        }
+        return fetched.stream;
+    };
     const onResponseClose = () => {
         if (!streamResponse.writableEnded) {
             clientClosed = true;
@@ -801,17 +813,9 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
                 ...additionalData,
                 startTime: seekPositionMs
             });
-            if (clientClosed) {
-                if (fetched.stream) {
-                    destroyStream(fetched.stream);
-                }
+            fetchedStream = acceptFetchedStream(fetched);
+            if (!fetchedStream)
                 return;
-            }
-            if (fetched.exception || !fetched.stream) {
-                sendErrorResponse(req, res, 500, 'Internal Server Error', fetched.exception?.message || 'Failed to fetch stream', parsedUrl.pathname);
-                return;
-            }
-            fetchedStream = fetched.stream;
             const finalHeaders = {
                 ...sourcePassthroughHeaders,
                 'Content-Type': resolvePassthroughContentType(fetched.type ?? formatStr, resolvedMimeType, undefined)
@@ -1121,22 +1125,10 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
                 startTime: streamStartPositionMs
             };
             const fetched = await runtime.sources.getTrackStream(urlResult.newTrack?.info ?? decodedTrack.info, urlResult.url, urlResult.protocol, additionalData);
-            if (clientClosed) {
-                if (fetched.stream) {
-                    destroyStream(fetched.stream);
-                }
+            fetchedStream = acceptFetchedStream(fetched);
+            if (!fetchedStream)
                 return;
-            }
-            if (fetched.exception || !fetched.stream) {
-                sendErrorResponse(req, res, 500, 'Internal Server Error', fetched.exception?.message || 'Failed to fetch stream', parsedUrl.pathname);
-                return;
-            }
-            fetchedStream = fetched.stream;
-            if (clientClosed) {
-                destroyStream(fetchedStream);
-                return;
-            }
-            const resource = createAudioResource(input.guildId || 'api-stream', fetched.stream, fetched.type ??
+            const resource = createAudioResource(input.guildId || 'api-stream', fetchedStream, fetched.type ??
                 (typeof urlResult.format === 'string' ? urlResult.format : 'unknown'), streamProcessorRuntime, input.filters, input.volume / 100, null, true, runtime.options.playback.audio?.loudnessNormalizer);
             pcmStream = resource.stream;
         }

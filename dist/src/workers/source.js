@@ -1117,20 +1117,7 @@ else {
             const isHls = urlResult.protocol === 'hls';
             const isSabr = urlResult.protocol === 'sabr';
             const isLocal = sourceName === 'local';
-            if (payload?.passthrough) {
-                const additionalData = {
-                    ...(urlResult.additionalData || {}),
-                    startTime: payload?.position || 0,
-                    position: payload?.position || 0
-                };
-                fetched =
-                    (await nodelink.sources?.getTrackStream(urlResult.newTrack?.info || trackInfo, urlResult.url, urlResult.protocol, additionalData)) || null;
-                if (!fetched || fetched.exception || !fetched.stream) {
-                    throw new Error(fetched?.exception?.message || 'Failed to load stream');
-                }
-                pcmStream = fetched.stream;
-            }
-            else if (urlResult.url && !isHls && !isLocal && !isSabr) {
+            if (!payload?.passthrough && urlResult.url && !isHls && !isLocal && !isSabr) {
                 const resource = await createSeekeableAudioResource(id, urlResult.url, payload?.position || 0, undefined, nodelink, {}, {
                     streamInfo: urlResult,
                     loudnessNormalizer: nodelink.options.playback?.audio?.loudnessNormalizer ?? false
@@ -1148,10 +1135,15 @@ else {
                 };
                 fetched =
                     (await nodelink.sources?.getTrackStream(urlResult.newTrack?.info || trackInfo, urlResult.url, urlResult.protocol, additionalData)) || null;
-                if (!fetched || fetched.exception) {
+                if (!fetched || fetched.exception || !fetched.stream) {
                     throw new Error(fetched?.exception?.message || 'Failed to load stream');
                 }
-                pcmStream = createPCMStream(id, fetched.stream, fetched.type || urlResult.format || 'unknown', nodelink, (payload?.volume ?? 100) / 100, payload?.filters || {}, nodelink.options.playback?.audio?.loudnessNormalizer ?? false);
+                if (payload?.passthrough) {
+                    pcmStream = fetched.stream;
+                }
+                else {
+                    pcmStream = createPCMStream(id, fetched.stream, fetched.type || urlResult.format || 'unknown', nodelink, (payload?.volume ?? 100) / 100, payload?.filters || {}, nodelink.options.playback?.audio?.loudnessNormalizer ?? false);
+                }
             }
             pcmStream.on('data', (chunk) => {
                 if (!finished)

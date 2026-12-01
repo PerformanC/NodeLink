@@ -20,6 +20,13 @@ const HEADERS = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
     Referer: 'https://www.bilibili.com/'
 };
+function parseDurationMs(duration) {
+    const parts = String(duration ?? '').split(':');
+    if (parts.length !== 2 && parts.length !== 3)
+        return 0;
+    const seconds = parts.reduce((total, part) => total * 60 + (Number(part) || 0), 0);
+    return seconds * 1000;
+}
 /**
  * Bilibili source implementation.
  * Supports Video (BV/av), Bangumi, Audio, Live, and Space resolution.
@@ -350,21 +357,7 @@ export default class BilibiliSource {
             const tracks = [];
             const limit = this.nodelink.options.search.maxResults || 10;
             for (const item of videos.slice(0, limit)) {
-                const durationParts = String(item.duration || '0:0')
-                    .split(':')
-                    .map(Number);
-                let durationMs = 0;
-                if (durationParts.length === 2) {
-                    durationMs =
-                        ((durationParts[0] || 0) * 60 + (durationParts[1] || 0)) * 1000;
-                }
-                else if (durationParts.length === 3) {
-                    durationMs =
-                        ((durationParts[0] || 0) * 3600 +
-                            (durationParts[1] || 0) * 60 +
-                            (durationParts[2] || 0)) *
-                            1000;
-                }
+                const durationMs = parseDurationMs(item.duration);
                 const bvid = String(item.bvid || '');
                 const trackInfo = {
                     identifier: bvid,
@@ -760,21 +753,7 @@ export default class BilibiliSource {
                 }
                 const firstAuthor = videoList[0]?.author?.nickname || 'Unknown';
                 const tracks = videoList.map((item) => {
-                    const durationParts = String(item.duration || '0:0')
-                        .split(':')
-                        .map(Number);
-                    let durationMs = 0;
-                    if (durationParts.length === 2) {
-                        durationMs =
-                            ((durationParts[0] || 0) * 60 + (durationParts[1] || 0)) * 1000;
-                    }
-                    else if (durationParts.length === 3) {
-                        durationMs =
-                            ((durationParts[0] || 0) * 3600 +
-                                (durationParts[1] || 0) * 60 +
-                                (durationParts[2] || 0)) *
-                                1000;
-                    }
+                    const durationMs = parseDurationMs(item.duration);
                     const trackInfo = {
                         identifier: `tv:${item.aid}`,
                         isSeekable: true,
@@ -1077,21 +1056,7 @@ export default class BilibiliSource {
                 if (!list?.length)
                     return { loadType: 'empty', data: {} };
                 const tracks = list.map((item) => {
-                    const durationParts = String(item.length || '0:0')
-                        .split(':')
-                        .map(Number);
-                    let durationMs = 0;
-                    if (durationParts.length === 2) {
-                        durationMs =
-                            ((durationParts[0] || 0) * 60 + (durationParts[1] || 0)) * 1000;
-                    }
-                    else if (durationParts.length === 3) {
-                        durationMs =
-                            ((durationParts[0] || 0) * 3600 +
-                                (durationParts[1] || 0) * 60 +
-                                (durationParts[2] || 0)) *
-                                1000;
-                    }
+                    const durationMs = parseDurationMs(item.length);
                     const bvid = String(item.bvid || '');
                     const trackInfo = {
                         identifier: bvid,

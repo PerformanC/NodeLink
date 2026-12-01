@@ -437,27 +437,7 @@ export default class LastFMSource {
             tag,
             limit: this.maxSearchResults
         });
-        const rawTracks = payload?.tracks?.track || [];
-        const trackList = Array.isArray(rawTracks) ? rawTracks : [rawTracks];
-        const tracks = this.buildTrackList(trackList);
-        if (tracks.length === 0) {
-            return { loadType: 'empty', data: {} };
-        }
-        return {
-            loadType: 'playlist',
-            data: {
-                info: {
-                    name: `Top Tracks for #${tag}`,
-                    selectedTrack: 0
-                },
-                pluginInfo: {
-                    type: 'tag',
-                    url,
-                    totalTracks: tracks.length
-                },
-                tracks
-            }
-        };
+        return this.topTracksPlaylist(payload, `Top Tracks for #${tag}`, 'tag', url);
     }
     async resolveUserLovedTracks(username, url) {
         const payload = await this.callApi('user.getLovedTracks', {
@@ -521,24 +501,19 @@ export default class LastFMSource {
         const payload = await this.callApi('chart.getTopTracks', {
             limit: this.maxSearchResults
         });
-        const rawTracks = payload?.tracks?.track || [];
-        const trackList = Array.isArray(rawTracks) ? rawTracks : [rawTracks];
-        const tracks = this.buildTrackList(trackList);
-        if (tracks.length === 0) {
+        return this.topTracksPlaylist(payload, 'Last.fm Global Charts', 'charts', 'https://www.last.fm/charts');
+    }
+    topTracksPlaylist(payload, name, type, url) {
+        const container = payload?.tracks;
+        const rawTracks = container?.track || [];
+        const tracks = this.buildTrackList(Array.isArray(rawTracks) ? rawTracks : [rawTracks]);
+        if (!tracks.length)
             return { loadType: 'empty', data: {} };
-        }
         return {
             loadType: 'playlist',
             data: {
-                info: {
-                    name: 'Last.fm Global Charts',
-                    selectedTrack: 0
-                },
-                pluginInfo: {
-                    type: 'charts',
-                    url: 'https://www.last.fm/charts',
-                    totalTracks: tracks.length
-                },
+                info: { name, selectedTrack: 0 },
+                pluginInfo: { type, url, totalTracks: tracks.length },
                 tracks
             }
         };

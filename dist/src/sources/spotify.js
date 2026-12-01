@@ -1439,6 +1439,66 @@ export default class SpotifySource {
         }
         return { loadType: 'empty', data: {} };
     }
+    async _fetchEmbedTrack(kind, id) {
+        const embedUrl = `https://open.spotify.com/embed/${kind}/${id}`;
+        const res = await http1makeRequest(embedUrl, {
+            headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+            }
+        });
+        if (res.statusCode !== 200 || !res.body)
+            return null;
+        const html = res.body.toString();
+        const match = html.match(/<script id="__NEXT_DATA__" type="application\/json">([^<]+)<\/script>/);
+        if (!match?.[1])
+            return null;
+        const data = JSON.parse(match[1]);
+        const entity = data?.props?.pageProps?.state?.data?.entity;
+        if (!entity?.name && !entity?.title)
+            return null;
+        const title = entity.name || entity.title || 'Unknown Episode';
+        const showName = entity.subtitle || 'Unknown Podcast';
+        const isCollection = kind === 'show' || kind === 'audiobook';
+        const trackId = isCollection ? entity.id || id : id;
+        const trackKind = isCollection ? 'episode' : kind;
+        const duration = typeof entity.duration === 'number'
+            ? entity.duration
+            : typeof entity.duration_ms === 'number'
+                ? entity.duration_ms
+                : 0;
+        const artworkUrl = this._pickLargestImage(entity.visualIdentity?.image?.map((i) => ({
+            url: i.url,
+            width: i.maxWidth
+        }))) ||
+            this._pickLargestImage(entity.relatedEntityCoverArt?.map((i) => ({
+                url: i.url,
+                width: i.maxWidth
+            }))) ||
+            null;
+        const explicit = Boolean(entity.isExplicit);
+        const info = {
+            identifier: trackId,
+            isSeekable: true,
+            author: showName,
+            length: duration,
+            isStream: false,
+            position: 0,
+            title,
+            uri: `https://open.spotify.com/${trackKind}/${trackId}?explicit=${explicit}`,
+            artworkUrl,
+            isrc: null,
+            sourceName: 'spotify'
+        };
+        return {
+            encoded: encodeTrack({ ...info, details: [] }),
+            info,
+            pluginInfo: {
+                type: trackKind,
+                show: showName,
+                previewUrl: entity.audioPreview?.url || null
+            }
+        };
+    }
     /**
      * Resolves a podcast episode or audiobook chapter using the Pathfinder GraphQL API
      * with Spotify embed metadata and oEmbed fallbacks.
@@ -1494,64 +1554,9 @@ export default class SpotifySource {
                 }
             }
             // Fallback 1: Embed metadata extraction
-            const embedUrl = `https://open.spotify.com/embed/${kind}/${id}`;
-            const res = await http1makeRequest(embedUrl, {
-                headers: {
-                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-                }
-            });
-            if (res.statusCode === 200 && res.body) {
-                const html = typeof res.body === 'string' ? res.body : res.body.toString();
-                const nextDataMatch = html.match(/<script id="__NEXT_DATA__" type="application\/json">([^<]+)<\/script>/);
-                if (nextDataMatch?.[1]) {
-                    const parsed = JSON.parse(nextDataMatch[1]);
-                    const entity = parsed?.props?.pageProps?.state?.data?.entity;
-                    if (entity && (entity.name || entity.title)) {
-                        const title = entity.name || entity.title || 'Unknown Episode';
-                        const showName = entity.subtitle || 'Unknown Podcast';
-                        const duration = typeof entity.duration === 'number'
-                            ? entity.duration
-                            : typeof entity.duration_ms === 'number'
-                                ? entity.duration_ms
-                                : 0;
-                        const artworkUrl = this._pickLargestImage(entity.visualIdentity?.image?.map((i) => ({
-                            url: i.url,
-                            width: i.maxWidth
-                        }))) ||
-                            this._pickLargestImage(entity.relatedEntityCoverArt?.map((i) => ({
-                                url: i.url,
-                                width: i.maxWidth
-                            }))) ||
-                            null;
-                        const explicit = Boolean(entity.isExplicit);
-                        const info = {
-                            identifier: id,
-                            isSeekable: true,
-                            author: showName,
-                            length: duration,
-                            isStream: false,
-                            position: 0,
-                            title,
-                            uri: `https://open.spotify.com/${kind}/${id}?explicit=${explicit}`,
-                            artworkUrl,
-                            isrc: null,
-                            sourceName: 'spotify'
-                        };
-                        return {
-                            loadType: 'track',
-                            data: {
-                                encoded: encodeTrack({ ...info, details: [] }),
-                                info,
-                                pluginInfo: {
-                                    type: kind,
-                                    show: showName,
-                                    previewUrl: entity.audioPreview?.url || null
-                                }
-                            }
-                        };
-                    }
-                }
-            }
+            const track = await this._fetchEmbedTrack(kind, id);
+            if (track)
+                return { loadType: 'track', data: track };
             // Fallback 2: oEmbed endpoint
             const oembedRes = await http1makeRequest(`https://open.spotify.com/oembed?url=https://open.spotify.com/${kind}/${id}`);
             if (oembedRes.statusCode === 200 && oembedRes.body) {
@@ -1732,78 +1737,26 @@ export default class SpotifySource {
                 }
             }
             // Fallback 1: Embed metadata extraction
-            const embedUrl = `https://open.spotify.com/embed/${kind}/${id}`;
-            const res = await http1makeRequest(embedUrl, {
-                headers: {
-                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-                }
-            });
-            if (res.statusCode === 200 && res.body) {
-                const html = typeof res.body === 'string' ? res.body : res.body.toString();
-                const nextDataMatch = html.match(/<script id="__NEXT_DATA__" type="application\/json">([^<]+)<\/script>/);
-                if (nextDataMatch?.[1]) {
-                    const parsed = JSON.parse(nextDataMatch[1]);
-                    const entity = parsed?.props?.pageProps?.state?.data?.entity;
-                    if (entity && (entity.name || entity.title)) {
-                        const title = entity.name || entity.title || 'Unknown Episode';
-                        const showName = entity.subtitle || 'Unknown Podcast';
-                        const epId = entity.id || id;
-                        const duration = typeof entity.duration === 'number'
-                            ? entity.duration
-                            : typeof entity.duration_ms === 'number'
-                                ? entity.duration_ms
-                                : 0;
-                        const artworkUrl = this._pickLargestImage(entity.visualIdentity?.image?.map((i) => ({
-                            url: i.url,
-                            width: i.maxWidth
-                        }))) ||
-                            this._pickLargestImage(entity.relatedEntityCoverArt?.map((i) => ({
-                                url: i.url,
-                                width: i.maxWidth
-                            }))) ||
-                            null;
-                        const explicit = Boolean(entity.isExplicit);
-                        const info = {
-                            identifier: epId,
-                            isSeekable: true,
+            const trackData = await this._fetchEmbedTrack(kind, id);
+            if (trackData) {
+                const showName = trackData.info.author;
+                return {
+                    loadType: 'playlist',
+                    data: {
+                        info: {
+                            name: `${showName} (Latest Episode)`,
+                            selectedTrack: 0
+                        },
+                        tracks: [trackData],
+                        pluginInfo: {
+                            type: kind,
+                            identifier: id,
+                            url: `https://open.spotify.com/${kind}/${id}`,
                             author: showName,
-                            length: duration,
-                            isStream: false,
-                            position: 0,
-                            title,
-                            uri: `https://open.spotify.com/episode/${epId}?explicit=${explicit}`,
-                            artworkUrl,
-                            isrc: null,
-                            sourceName: 'spotify'
-                        };
-                        const trackData = {
-                            encoded: encodeTrack({ ...info, details: [] }),
-                            info,
-                            pluginInfo: {
-                                type: 'episode',
-                                show: showName,
-                                previewUrl: entity.audioPreview?.url || null
-                            }
-                        };
-                        return {
-                            loadType: 'playlist',
-                            data: {
-                                info: {
-                                    name: `${showName} (Latest Episode)`,
-                                    selectedTrack: 0
-                                },
-                                tracks: [trackData],
-                                pluginInfo: {
-                                    type: kind,
-                                    identifier: id,
-                                    url: `https://open.spotify.com/${kind}/${id}`,
-                                    author: showName,
-                                    totalTracks: 1
-                                }
-                            }
-                        };
+                            totalTracks: 1
+                        }
                     }
-                }
+                };
             }
             // Fallback 2: oEmbed endpoint
             const oembedRes = await http1makeRequest(`https://open.spotify.com/oembed?url=https://open.spotify.com/${kind}/${id}`);

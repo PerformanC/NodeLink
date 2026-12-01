@@ -1442,6 +1442,31 @@ const connectCommandSocket = (): void => {
 if (eventSocketPath) connectEventSocket()
 if (commandSocketPath) connectCommandSocket()
 
+function createWorkerSession(sessionId: string, guildId: string, userId: string) {
+  return {
+    id: sessionId,
+    userId,
+    isPaused: false,
+    eventQueue: [] as string[],
+    socket: {
+      send(data: string) {
+        const payload = { sessionId, guildId, data }
+        if (eventSocket && !eventSocket.destroyed) {
+          sendEventFrame(3, payload)
+        } else if (process.connected) {
+          sendProcessMessage({ type: 'playerEvent', payload }, (error) => {
+            logger(
+              'error',
+              'Worker-IPC',
+              `Failed to send playerEvent for guild ${guildId}: ${getErrorMessage(error)}`
+            )
+          })
+        }
+      }
+    }
+  }
+}
+
 /**
  * Send a V8-serialized event frame to the master process.
  */
@@ -2186,38 +2211,10 @@ async function processQueue(queueKey: string): Promise<void> {
           result = { created: false, reason: 'Player already exists' }
           break
         }
-        const mockSession = {
-          id: sessionId,
-          userId,
-          isPaused: false,
-          eventQueue: [] as string[],
-          socket: {
-            send: (data: string) => {
-              if (eventSocket && !eventSocket.destroyed) {
-                sendEventFrame(3, { sessionId, guildId, data })
-              } else if (process.connected) {
-                sendProcessMessage(
-                  {
-                    type: 'playerEvent',
-                    payload: { sessionId, guildId, data }
-                  },
-                  (e) => {
-                    logger(
-                      'error',
-                      'Worker-IPC',
-                      `Failed to send playerEvent for guild ${guildId}: ${getErrorMessage(e)}`
-                    )
-                  }
-                )
-              }
-            }
-          }
-        }
-
         const PlayerClass = await getPlayerClass()
         const player = new PlayerClass({
           nodelink: nodelink as unknown as NodeLink,
-          session: mockSession,
+          session: createWorkerSession(sessionId, guildId, userId),
           guildId,
           audioProcessingMode
         }) as unknown as WorkerPlayer
@@ -2301,38 +2298,10 @@ async function processQueue(queueKey: string): Promise<void> {
           `Restoring player for guild ${guildId} (session: ${sessionId}) (position: ${position}ms, paused: ${isPaused})`
         )
 
-        const mockSession = {
-          id: sessionId,
-          userId,
-          isPaused: false,
-          eventQueue: [] as string[],
-          socket: {
-            send: (data: string) => {
-              if (eventSocket && !eventSocket.destroyed) {
-                sendEventFrame(3, { sessionId, guildId, data })
-              } else if (process.connected) {
-                sendProcessMessage(
-                  {
-                    type: 'playerEvent',
-                    payload: { sessionId, guildId, data }
-                  },
-                  (e) => {
-                    logger(
-                      'error',
-                      'Worker-IPC',
-                      `Failed to send playerEvent for guild ${guildId}: ${getErrorMessage(e)}`
-                    )
-                  }
-                )
-              }
-            }
-          }
-        }
-
         const PlayerClass = await getPlayerClass()
         const player = new PlayerClass({
           nodelink: nodelink as unknown as NodeLink,
-          session: mockSession,
+          session: createWorkerSession(sessionId, guildId, userId),
           guildId
         }) as unknown as WorkerPlayer
         player._isRestoring = true

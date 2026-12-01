@@ -1249,6 +1249,27 @@ async function handler(
     destroyStream(fetchedStream)
   }
 
+  const acceptFetchedStream = (
+    fetched: TrackStreamResult
+  ): DestroyableReadable | null => {
+    if (clientClosed) {
+      if (fetched.stream) destroyStream(fetched.stream as DestroyableReadable)
+      return null
+    }
+    if (fetched.exception || !fetched.stream) {
+      sendErrorResponse(
+        req,
+        res,
+        500,
+        'Internal Server Error',
+        fetched.exception?.message || 'Failed to fetch stream',
+        parsedUrl.pathname
+      )
+      return null
+    }
+    return fetched.stream as DestroyableReadable
+  }
+
   const onResponseClose = (): void => {
     if (!streamResponse.writableEnded) {
       clientClosed = true
@@ -1594,26 +1615,8 @@ async function handler(
         }
       )
 
-      if (clientClosed) {
-        if (fetched.stream) {
-          destroyStream(fetched.stream as DestroyableReadable)
-        }
-        return
-      }
-
-      if (fetched.exception || !fetched.stream) {
-        sendErrorResponse(
-          req,
-          res,
-          500,
-          'Internal Server Error',
-          fetched.exception?.message || 'Failed to fetch stream',
-          parsedUrl.pathname
-        )
-        return
-      }
-
-      fetchedStream = fetched.stream as DestroyableReadable
+      fetchedStream = acceptFetchedStream(fetched)
+      if (!fetchedStream) return
       const finalHeaders: Record<string, string> = {
         ...sourcePassthroughHeaders,
         'Content-Type': resolvePassthroughContentType(
@@ -2074,34 +2077,12 @@ async function handler(
         additionalData
       )
 
-      if (clientClosed) {
-        if (fetched.stream) {
-          destroyStream(fetched.stream as DestroyableReadable)
-        }
-        return
-      }
-
-      if (fetched.exception || !fetched.stream) {
-        sendErrorResponse(
-          req,
-          res,
-          500,
-          'Internal Server Error',
-          fetched.exception?.message || 'Failed to fetch stream',
-          parsedUrl.pathname
-        )
-        return
-      }
-
-      fetchedStream = fetched.stream as DestroyableReadable
-      if (clientClosed) {
-        destroyStream(fetchedStream)
-        return
-      }
+      fetchedStream = acceptFetchedStream(fetched)
+      if (!fetchedStream) return
 
       const resource = createAudioResource(
         input.guildId || 'api-stream',
-        fetched.stream,
+        fetchedStream,
         fetched.type ??
           (typeof urlResult.format === 'string' ? urlResult.format : 'unknown'),
         streamProcessorRuntime,

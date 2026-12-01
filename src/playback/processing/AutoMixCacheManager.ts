@@ -116,12 +116,7 @@ export class AutoMixCacheManager {
       expiresAt: now + ttlMs
     }
 
-    if (this.analyses.size >= MAX_ANALYSES_ENTRIES) {
-      const oldestKey = this.analyses.keys().next().value
-      if (oldestKey !== undefined) this.analyses.delete(oldestKey)
-    }
-
-    this.analyses.set(trackId, record)
+    this.storeAnalysis(record)
   }
 
   public getAnalysis(trackId: string): AnalysisRecord | null {
@@ -161,12 +156,17 @@ export class AutoMixCacheManager {
       expiresAt
     }
 
+    this.storeAnalysis(record)
+  }
+
+  private storeAnalysis(record: AnalysisRecord): void {
+    this.analyses.delete(record.trackId)
     if (this.analyses.size >= MAX_ANALYSES_ENTRIES) {
       const oldestKey = this.analyses.keys().next().value
       if (oldestKey !== undefined) this.analyses.delete(oldestKey)
     }
 
-    this.analyses.set(trackId, record)
+    this.analyses.set(record.trackId, record)
   }
 
   public deleteAnalysis(trackId: string): void {

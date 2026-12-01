@@ -197,21 +197,13 @@ export default class SongLinkSource {
             if (Object.keys(linksByPlatform).length === 0) {
                 return { loadType: 'empty', data: {} };
             }
-            const platforms = this._buildPlatformOrder(linksByPlatform);
             const songlinkInfo = {
                 pageUrl: this.asString(data?.pageUrl) || undefined,
                 entityUniqueId: this.asString(data?.entityUniqueId) || undefined,
                 userCountry: this.asString(data?.userCountry) || undefined,
                 linksByPlatform
             };
-            for (const platform of platforms) {
-                const platformData = this.asRecord(linksByPlatform[platform]);
-                const link = this.asString(platformData?.url);
-                if (!link)
-                    continue;
-                const sourceName = PLATFORM_SOURCE_MAP[platform];
-                if (!sourceName || !this._isSourceAvailable(sourceName))
-                    continue;
+            for (const { platform, link } of this._eligibleLinks(linksByPlatform)) {
                 try {
                     const result = await this.nodelink.sources.resolve(link);
                     if (result.loadType &&
@@ -440,15 +432,7 @@ export default class SongLinkSource {
             if (SONG_LINK_PATTERN.test(uri)) {
                 const data = await this._fetchSongLinkData(uri);
                 const linksByPlatform = this.asRecord(data?.linksByPlatform) || {};
-                const platforms = this._buildPlatformOrder(linksByPlatform);
-                for (const platform of platforms) {
-                    const platformData = this.asRecord(linksByPlatform[platform]);
-                    const link = this.asString(platformData?.url);
-                    if (!link)
-                        continue;
-                    const sourceName = PLATFORM_SOURCE_MAP[platform];
-                    if (!sourceName || !this._isSourceAvailable(sourceName))
-                        continue;
+                for (const { link } of this._eligibleLinks(linksByPlatform)) {
                     try {
                         const resolved = await this.nodelink.sources.resolve(link);
                         if (resolved.loadType === 'track' &&
@@ -693,6 +677,15 @@ export default class SongLinkSource {
             entityData,
             sections
         };
+    }
+    *_eligibleLinks(linksByPlatform) {
+        for (const platform of this._buildPlatformOrder(linksByPlatform)) {
+            const link = this.asString(this.asRecord(linksByPlatform[platform])?.url);
+            const source = this.getPlatformSourceName(platform);
+            if (link && source && this._isSourceAvailable(source)) {
+                yield { platform, link };
+            }
+        }
     }
     /**
      * Builds ordered platform candidates.
