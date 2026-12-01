@@ -134,6 +134,7 @@ export class Player {
   private nextStreamInfo: StreamInfo = null
   private nextResourceIsCrossfade = false
   private _crossfadeToken = 0
+  private _preloadGeneration = 0
   private _crossfadeTimer: NodeJS.Timeout | null = null
   private _crossfadePrepareTimer: NodeJS.Timeout | null = null
   private _crossfadeCurrentResource: AudioResource | null = null
@@ -1056,6 +1057,7 @@ export class Player {
    * Resets track and lyric state after a track ends.
    */
   private _resetTrack(): void {
+    this._preloadGeneration += 1
     this._cancelPlaybackOpening()
     this._isStopping = false
     this._destroyCrossfadeResources()
@@ -3112,6 +3114,7 @@ export class Player {
         return false
       }
 
+      this._preloadGeneration += 1
       this._cancelPlaybackOpening()
       if (this.nextResource || this.nextResourceIsCrossfade) {
         if (this.nextResourceIsCrossfade) {
@@ -3167,6 +3170,7 @@ export class Player {
       return false
     }
 
+    const generation = ++this._preloadGeneration
     const sameEncoded =
       !!payload.encoded &&
       !!this.nextTrack?.encoded &&
@@ -3238,10 +3242,14 @@ export class Player {
       }
 
       const urlData = await this.nodelink.sources.getTrackUrl(trackInfo)
-      if (urlData.exception) return false
+      if (urlData.exception || generation !== this._preloadGeneration) return false
 
       const fetched = await this._fetchResource(payload.info, urlData, 0)
       if ('exception' in fetched) return false
+      if (generation !== this._preloadGeneration) {
+        fetched.stream.destroy()
+        return false
+      }
 
       this.nextTrack = payload
       this.nextResource = fetched.stream
@@ -3278,6 +3286,7 @@ export class Player {
     )
     if (this.destroying) return false
 
+    this._preloadGeneration += 1
     if (this.nextTrack?.info.identifier) {
       AutoMixRegistry.getInstance().cancelTrackAnalysis(
         this.nextTrack.info.identifier
@@ -4853,17 +4862,14 @@ export class Player {
       const startTime = Date.now()
       const checkInterval = setInterval(() => {
         const elapsed = Date.now() - startTime
-        const isTapeDone = stream.checkTapeRampCompleted?.()
-        const isScratchDone = stream.checkScratchEffectCompleted?.()
+        if (elapsed < section.duration) return
         const effectsDone =
-          (fadeType !== 'tape' || isTapeDone === true) &&
-          (fadeType !== 'scratch' || isScratchDone === true) &&
-          (fadeType !== 'both' ||
-            (isTapeDone === true && isScratchDone === true))
-        const isRampDone = elapsed >= section.duration && effectsDone
+          fadeType === 'tape' || fadeType === 'both'
+            ? stream.checkTapeRampCompleted?.() === true
+            : fadeType !== 'scratch' || stream.checkScratchEffectCompleted?.() === true
         const isTimeUp = elapsed > section.duration + 500 // Safety timeout
 
-        if (isRampDone || isTimeUp) {
+        if (effectsDone || isTimeUp) {
           clearInterval(checkInterval)
 
           const drainTimeout = setTimeout(() => {
