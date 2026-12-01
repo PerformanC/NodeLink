@@ -3117,16 +3117,7 @@ export class Player {
       this._preloadGeneration += 1
       this._cancelPlaybackOpening()
       if (this.nextResource || this.nextResourceIsCrossfade) {
-        if (this.nextResourceIsCrossfade) {
-          this._getAudioStream()?.clearCrossfade?.()
-          this._clearCrossfadeTimer()
-          this._crossfadeToken += 1
-        }
-        this.nextResource?.destroy()
-        this.nextResource = null
-        this.nextTrack = null
-        this.nextStreamInfo = null
-        this.nextResourceIsCrossfade = false
+        this._discardNextTrack()
       }
 
       if (this.connection && this.connStatus !== 'destroyed') {
@@ -3198,18 +3189,7 @@ export class Player {
       return true
     }
 
-    if (this.nextResourceIsCrossfade) {
-      this._getAudioStream()?.clearCrossfade?.()
-      this._clearCrossfadeTimer()
-      this._crossfadeToken += 1
-    }
-    if (this.nextResource) {
-      this.nextResource.destroy()
-      this.nextResource = null
-    }
-    this.nextTrack = null
-    this.nextStreamInfo = null
-    this.nextResourceIsCrossfade = false
+    this._discardNextTrack()
 
     try {
       const crossfadeConfig = this._getCrossfadeConfig()
@@ -3293,22 +3273,22 @@ export class Player {
       )
     }
 
+    this._discardNextTrack()
+    return true
+  }
+
+  private _discardNextTrack(): void {
     if (this.nextResourceIsCrossfade) {
       this._crossfadeToken += 1
       this._clearCrossfadeTimer()
       this._getAudioStream()?.clearCrossfade?.()
     }
 
-    if (this.nextResource) {
-      this.nextResource.destroy()
-      this.nextResource = null
-    }
-
+    this.nextResource?.destroy()
+    this.nextResource = null
     this.nextTrack = null
     this.nextStreamInfo = null
     this.nextResourceIsCrossfade = false
-
-    return true
   }
 
   /**
@@ -4543,6 +4523,17 @@ export class Player {
     }
   }
 
+  private _cancelFadeTimer(action: 'pause' | 'stop'): void {
+    const timers = this._fadeTimers
+    if (action === 'pause' && timers.pause) {
+      clearInterval(timers.pause.interval)
+      if (timers.pause.timeout) clearTimeout(timers.pause.timeout)
+    } else if (action === 'stop' && timers.stop) {
+      clearTimeout(timers.stop)
+    }
+    timers[action] = null
+  }
+
   /**
    * Handles fading, tape, and scratch actions for start/stop/seek/pause events.
    */
@@ -4576,25 +4567,9 @@ export class Player {
 
     if (action === 'reset') {
       if (timers.trackEnd) clearTimeout(timers.trackEnd)
-      if (timers.pause) {
-        if (timers.pause instanceof Object && 'interval' in timers.pause) {
-          clearInterval(timers.pause.interval)
-          if (timers.pause.timeout) clearTimeout(timers.pause.timeout)
-        } else {
-          clearTimeout(timers.pause as NodeJS.Timeout)
-        }
-      }
-      if (timers.stop) {
-        if (typeof timers.stop === 'object' && 'interval' in timers.stop) {
-          clearInterval(timers.stop.interval)
-          if (timers.stop.timeout) clearTimeout(timers.stop.timeout)
-        } else {
-          clearTimeout(timers.stop)
-        }
-      }
       timers.trackEnd = null
-      timers.pause = null
-      timers.stop = null
+      this._cancelFadeTimer('pause')
+      this._cancelFadeTimer('stop')
       this._pendingTrackStartFade = false
       return false
     }
@@ -4831,18 +4806,7 @@ export class Player {
         clearTimeout(timers.trackEnd)
         timers.trackEnd = null
       }
-      if (timers.pause) {
-        if (timers.pause instanceof Object && 'interval' in timers.pause) {
-          const pauseTimer = timers.pause as {
-            interval: NodeJS.Timeout
-            timeout?: NodeJS.Timeout
-          }
-          clearInterval(pauseTimer.interval)
-          if (pauseTimer.timeout) clearTimeout(pauseTimer.timeout)
-        } else {
-          clearTimeout(timers.pause as NodeJS.Timeout)
-        }
-      }
+      this._cancelFadeTimer('pause')
 
       if (fadeType === 'volume' || fadeType === 'both') {
         stream.fadeTo?.(0, section.duration, section.curve)
@@ -4878,14 +4842,7 @@ export class Player {
           }, 750)
           drainTimeout.unref?.()
 
-          const pauseTimer = timers.pause
-          if (
-            pauseTimer &&
-            typeof pauseTimer === 'object' &&
-            'interval' in pauseTimer
-          ) {
-            pauseTimer.timeout = drainTimeout
-          }
+          if (timers.pause) timers.pause.timeout = drainTimeout
         }
       }, 40)
       checkInterval.unref?.()
@@ -4921,14 +4878,7 @@ export class Player {
     if (action === 'trackStop') {
       const stream = this.connection?.audioStream as AudioResource | undefined
       if (!stream) return false
-      if (timers.stop) {
-        if (typeof timers.stop === 'object' && 'interval' in timers.stop) {
-          clearInterval(timers.stop.interval)
-          if (timers.stop.timeout) clearTimeout(timers.stop.timeout)
-        } else {
-          clearTimeout(timers.stop)
-        }
-      }
+      this._cancelFadeTimer('stop')
 
       if (fadeType === 'volume' || fadeType === 'both') {
         stream.fadeTo?.(0, section.duration, section.curve)
@@ -4945,34 +4895,15 @@ export class Player {
         stream.scratchTo?.(section.duration, style)
       }
 
-      const startTime = Date.now()
-      const checkInterval = setInterval(() => {
-        const elapsed = Date.now() - startTime
-        const isRampDone = elapsed >= section.duration
-        const isTimeUp = elapsed > section.duration + 500 // Safety timeout
-
-        if (isRampDone || isTimeUp) {
-          clearInterval(checkInterval)
-
-          const drainTimeout = setTimeout(() => {
-            this._isStopping = false
-            this.connection?.stop(EndReasons.STOPPED)
-            timers.stop = null
-          }, 750)
-          drainTimeout.unref?.()
-
-          if (
-            timers.stop &&
-            typeof timers.stop === 'object' &&
-            'interval' in timers.stop
-          ) {
-            timers.stop.timeout = drainTimeout
-          }
-        }
-      }, 40)
-      checkInterval.unref?.()
-
-      timers.stop = { interval: checkInterval }
+      timers.stop = setTimeout(() => {
+        timers.stop = setTimeout(() => {
+          timers.stop = null
+          this._isStopping = false
+          this.connection?.stop(EndReasons.STOPPED)
+        }, 750)
+        timers.stop.unref?.()
+      }, section.duration)
+      timers.stop.unref?.()
       return true
     }
 

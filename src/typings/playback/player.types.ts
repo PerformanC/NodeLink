@@ -306,14 +306,8 @@ export interface AudioMixer {
  */
 export interface FadeTimers {
   trackEnd: NodeJS.Timeout | null
-  pause:
-    | NodeJS.Timeout
-    | { interval: NodeJS.Timeout; timeout?: NodeJS.Timeout }
-    | null
-  stop:
-    | NodeJS.Timeout
-    | { interval: NodeJS.Timeout; timeout?: NodeJS.Timeout }
-    | null
+  pause: { interval: NodeJS.Timeout; timeout?: NodeJS.Timeout } | null
+  stop: NodeJS.Timeout | null
 }
 
 export interface SponsorBlockSegment {
