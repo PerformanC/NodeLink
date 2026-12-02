@@ -632,6 +632,23 @@ function getGitInfo() {
         return gitInfoCache;
     }
 }
+const cpuSample = {
+    time: process.hrtime.bigint(),
+    usage: process.cpuUsage(),
+    load: 0
+};
+function getProcessCpuLoad() {
+    const now = process.hrtime.bigint();
+    const elapsed = now - cpuSample.time;
+    if (elapsed >= 1000000000n) {
+        const usage = process.cpuUsage();
+        const used = usage.user - cpuSample.usage.user + (usage.system - cpuSample.usage.system);
+        cpuSample.load = (used * 1000) / Number(elapsed);
+        cpuSample.usage = usage;
+        cpuSample.time = now;
+    }
+    return cpuSample.load;
+}
 /**
  * Builds a server stats snapshot for the API.
  *
@@ -645,7 +662,7 @@ function getGitInfo() {
 function getStats(nodelink) {
     let players = 0;
     let playingPlayers = 0;
-    let aggregatedNodelinkLoad = 0;
+    let aggregatedNodelinkLoad = getProcessCpuLoad();
     const memory = {
         free: os.freemem(),
         used: 0,
@@ -713,7 +730,7 @@ function getStats(nodelink) {
     const cpu = {
         cores,
         systemLoad: load,
-        nodelinkLoad: Number.parseFloat((aggregatedNodelinkLoad / cores).toFixed(2))
+        nodelinkLoad: aggregatedNodelinkLoad / Math.max(1, cores)
     };
     if (nodelink.routePlanner && nodelink.statsManager) {
         const availableIps = nodelink.routePlanner.ipBlocks?.length || 0;

@@ -379,10 +379,14 @@ export interface ApiDosProtectionResult {
  * @public
  */
 export interface ApiStatsManager {
+  getRegistry: () =>
+    | Pick<MetricsRegistry, 'contentType' | 'metrics'>
+    | undefined
   /**
    * Increments request count for an endpoint.
    */
   incrementApiRequest: (endpoint: string) => void
+  incrementApiError: (endpoint: string) => void
 
   /**
    * Records HTTP request duration for metrics.
@@ -515,3 +519,4 @@ export interface ApiNodelinkServer {
    */
   admissionManager: import('../../managers/admissionManager.ts').default
 }
+import type MetricsRegistry from '../../managers/metricsRegistry.ts'

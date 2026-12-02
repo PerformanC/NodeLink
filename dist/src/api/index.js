@@ -179,7 +179,16 @@ async function requestHandler(nodelink, req, res) {
     const clientAddress = `${isInternal ? '[Internal]' : '[External]'} (${remoteAddress}${remotePort ? `:${remotePort}` : ''})`;
     const requestId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const originalEnd = res.end.bind(res);
+    let recordedResponse = false;
     res.end = (...args) => {
+        if (recordedResponse) {
+            originalEnd(...args);
+            return;
+        }
+        recordedResponse = true;
+        if (res.statusCode !== undefined && res.statusCode >= 400) {
+            nodelink.statsManager.incrementApiError(parsedUrl.pathname);
+        }
         const duration = Date.now() - startTime;
         nodelink.statsManager.recordHttpRequestDuration(parsedUrl.pathname, req.method, res.statusCode, duration);
         const meta = res;

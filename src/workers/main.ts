@@ -1830,6 +1830,7 @@ function startTimers(hibernating = false): void {
 
     let localPlayers = 0
     let localPlayingPlayers = 0
+    let voiceConnections = 0
     const localFrameStats = { sent: 0, nulled: 0, deficit: 0, expected: 0 }
 
     for (const player of players.values()) {
@@ -1837,6 +1838,7 @@ function startTimers(hibernating = false): void {
       if (!player.isPaused && player.track) {
         localPlayingPlayers++
       }
+      if (player.connection) voiceConnections++
 
       if (player?.track && !player.isPaused && player.connection) {
         if (player.connection.statistics) {
@@ -1926,6 +1928,7 @@ function startTimers(hibernating = false): void {
         isHibernating,
         players: localPlayers,
         playingPlayers: localPlayingPlayers,
+        voiceConnections,
         commandQueueLength: Array.from(guildQueues.values()).reduce(
           (acc, curr) => acc + getHeadQueueLength(curr.queue),
           0
@@ -1975,7 +1978,6 @@ function startTimers(hibernating = false): void {
 async function initialize() {
   await nodelink.credentialManager.load()
   await nodelink.sources.loadFolder()
-  await nodelink.statsManager.initialize()
   await nodelink.pluginManager.load('voice-worker')
 
   lastActivityTime = Date.now()

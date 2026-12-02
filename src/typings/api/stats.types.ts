@@ -146,6 +146,8 @@ export interface WorkerStatsPayload {
   players?: number
   /** Active playing players on the worker. */
   playingPlayers?: number
+  /** Players with a voice connection on the worker. */
+  voiceConnections?: number
   /** Length of the worker command queue. */
   commandQueueLength?: number
   /** CPU usage snapshot for the worker. */

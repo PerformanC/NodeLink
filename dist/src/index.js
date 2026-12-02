@@ -118,6 +118,7 @@ class NodelinkServer extends EventEmitter {
     async stop() {
         stopHeartbeat(this);
         stopServerMonitor(this);
+        this.statsManager.promRegister?.close();
         await this.credentialManager?.forceSave();
         this.credentialManager?.destroy();
         await this.trackCacheManager?.forceSave();

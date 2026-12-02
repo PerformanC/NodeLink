@@ -241,7 +241,16 @@ async function requestHandler(
   const requestId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 
   const originalEnd = res.end.bind(res)
+  let recordedResponse = false
   res.end = (...args: Parameters<ApiResponse['end']>) => {
+    if (recordedResponse) {
+      originalEnd(...args)
+      return
+    }
+    recordedResponse = true
+    if (res.statusCode !== undefined && res.statusCode >= 400) {
+      nodelink.statsManager.incrementApiError(parsedUrl.pathname)
+    }
     const duration = Date.now() - startTime
     nodelink.statsManager.recordHttpRequestDuration(
       parsedUrl.pathname,

@@ -1592,6 +1592,7 @@ export default class WorkerManager {
 
   private _flushStatsUpdates(): void {
     for (const [workerId, stats] of this.statsUpdateBatch) {
+      if (!this.workerStats.has(workerId)) continue
       const players = stats.players ?? 0
       this.workerLoad.set(workerId, players)
       this.workerStats.set(workerId, stats)

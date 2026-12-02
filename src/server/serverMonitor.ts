@@ -200,6 +200,7 @@ function startServerMonitor(
       _countActiveMetrics(server.sessions.values())
 
     server.statsManager.setVoiceConnections(voiceConnections)
+    server.statsManager.setWebsocketConnections(server.sessions.activeCount)
 
     if (cluster.isWorker) {
       process.send?.({
