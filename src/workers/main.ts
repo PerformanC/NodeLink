@@ -11,7 +11,6 @@ import v8 from 'node:v8'
 
 import { getUnsupportedProfilerAction } from '../bootstrap/runtime.ts'
 import { GatewayEvents } from '../constants.ts'
-import ConnectionManager from '../managers/connectionManager.ts'
 import CredentialManager from '../managers/credentialManager.ts'
 import type LyricsManager from '../managers/lyricsManager.ts'
 import type MeaningManager from '../managers/meaningManager.ts'
@@ -1676,7 +1675,7 @@ const nodelink: WorkerNodeLink = {
   lyrics: null as unknown as LyricsManager,
   meanings: null as unknown as MeaningManager,
   routePlanner: null as unknown as RoutePlannerManagerLike,
-  connectionManager: null as unknown as ConnectionManager,
+  connectionManager: null as unknown as WorkerNodeLink['connectionManager'],
   pluginManager: null as unknown as PluginManager,
   extensions: {
     workerInterceptors: [],
@@ -1736,11 +1735,22 @@ await nodelink.trackCacheManager.load()
     )
   }
 }
+const specializedSourcesEnabled = Boolean(
+  config.cluster?.specializedSourceWorker?.enabled
+)
+const configuredLifecycle = config.cluster?.specializedSourceWorker?.lifecycle
+;(nodelink as unknown as Record<string, unknown>).sourceLifecycle = {
+  ...configuredLifecycle,
+  pinned: specializedSourcesEnabled ? [] : (configuredLifecycle?.pinned ?? []),
+  prewarm: specializedSourcesEnabled
+    ? []
+    : (configuredLifecycle?.prewarm ?? [])
+}
+
 nodelink.sources = new SourceManager(nodelink)
 nodelink.routePlanner = new RoutePlannerManager(
   nodelink
 ) as RoutePlannerManagerLike
-nodelink.connectionManager = new ConnectionManager(nodelink)
 nodelink.pluginManager = new PluginManager(nodelink)
 
 function setEfficiencyMode(enabled: boolean): void {
@@ -1868,7 +1878,6 @@ function startTimers(hibernating = false): void {
         isHibernating = true
         bufferPool.clear()
         cleanupHttpAgents()
-        nodelink.connectionManager.stop()
         setEfficiencyMode(true)
         startTimers(true)
 
@@ -1892,7 +1901,6 @@ function startTimers(hibernating = false): void {
       if (isHibernating) {
         isHibernating = false
         setEfficiencyMode(false)
-        nodelink.connectionManager.start()
         startTimers(false)
       }
     }
@@ -1978,6 +1986,7 @@ function startTimers(hibernating = false): void {
 async function initialize() {
   await nodelink.credentialManager.load()
   await nodelink.sources.loadFolder()
+  nodelink.sources.startSourceLifecycle?.()
   await nodelink.pluginManager.load('voice-worker')
 
   lastActivityTime = Date.now()
@@ -2176,7 +2185,6 @@ async function processQueue(queueKey: string): Promise<void> {
     logger('info', 'Worker', 'Worker waking up from hibernation.')
     isHibernating = false
     setEfficiencyMode(false)
-    nodelink.connectionManager.start()
     startTimers(false)
   }
 

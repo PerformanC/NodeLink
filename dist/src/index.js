@@ -141,18 +141,11 @@ class NodelinkServer extends EventEmitter {
     async _initialize({ isClusterPrimary }) {
         logger('info', 'Server', `version ${this.version}`);
         logger('info', 'Server', `git branch: ${this.gitInfo.branch}, commit: ${this.gitInfo.commit}, committed on: ${new Date(this.gitInfo.commitTime).toISOString()}`);
-        const [CredentialManagerClass, TrackCacheManagerClass] = await Promise.all([
-            getCredentialManagerClass(),
-            getTrackCacheManagerClass()
-        ]);
+        const CredentialManagerClass = await getCredentialManagerClass();
         const credentialManager = new CredentialManagerClass({
             options: this.options
         });
-        const trackCacheManager = new TrackCacheManagerClass({
-            options: this.options
-        });
         this.credentialManager = credentialManager;
-        this.trackCacheManager = trackCacheManager;
         await credentialManager.load();
         await validateRuntime(credentialManager);
         memoryTrace('start:enter');
@@ -161,6 +154,11 @@ class NodelinkServer extends EventEmitter {
         const localSourceRuntime = !isClusterPrimary ||
             (this.options.playback.disablePlayers && !shouldStartSpecializedWorker);
         if (localSourceRuntime) {
+            const TrackCacheManagerClass = await getTrackCacheManagerClass();
+            const trackCacheManager = new TrackCacheManagerClass({
+                options: this.options
+            });
+            this.trackCacheManager = trackCacheManager;
             await trackCacheManager.load();
             memoryTrace('start:after-trackcache-load');
         }

@@ -818,6 +818,8 @@ export interface WorkerNodeLink {
 export interface SourceManager {
   hasSource?: (name: string) => boolean
   withSourceLease?: <T>(name: string, operation: () => Promise<T>) => Promise<T>
+  startSourceLifecycle?: () => void
+  closeSourceLifecycle?: () => Promise<void>
   /** Resolve URL to track(s) */
   resolve: (url: string) => Promise<SourceResult>
   /** Search for tracks */

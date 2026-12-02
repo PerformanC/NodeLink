@@ -18,7 +18,6 @@ import { pathToFileURL } from 'node:url';
 import v8 from 'node:v8';
 import { getUnsupportedProfilerAction } from '../bootstrap/runtime.js';
 import { GatewayEvents } from '../constants.js';
-import ConnectionManager from '../managers/connectionManager.js';
 import CredentialManager from '../managers/credentialManager.js';
 import PluginManager from '../managers/pluginManager.js';
 import RoutePlannerManager from '../managers/routePlannerManager.js';
@@ -1260,9 +1259,17 @@ nodelink.sourceWorkerManager = {
         return Boolean(commandSocket && !commandSocket.destroyed && commandSocket.writable);
     }
 };
+const specializedSourcesEnabled = Boolean(config.cluster?.specializedSourceWorker?.enabled);
+const configuredLifecycle = config.cluster?.specializedSourceWorker?.lifecycle;
+nodelink.sourceLifecycle = {
+    ...configuredLifecycle,
+    pinned: specializedSourcesEnabled ? [] : (configuredLifecycle?.pinned ?? []),
+    prewarm: specializedSourcesEnabled
+        ? []
+        : (configuredLifecycle?.prewarm ?? [])
+};
 nodelink.sources = new SourceManager(nodelink);
 nodelink.routePlanner = new RoutePlannerManager(nodelink);
-nodelink.connectionManager = new ConnectionManager(nodelink);
 nodelink.pluginManager = new PluginManager(nodelink);
 function setEfficiencyMode(enabled) {
     try {
@@ -1360,7 +1367,6 @@ function startTimers(hibernating = false) {
                 isHibernating = true;
                 bufferPool.clear();
                 cleanupHttpAgents();
-                nodelink.connectionManager.stop();
                 setEfficiencyMode(true);
                 startTimers(true);
                 const gcFn = global.gc;
@@ -1386,7 +1392,6 @@ function startTimers(hibernating = false) {
             if (isHibernating) {
                 isHibernating = false;
                 setEfficiencyMode(false);
-                nodelink.connectionManager.start();
                 startTimers(false);
             }
         }
@@ -1454,6 +1459,7 @@ function startTimers(hibernating = false) {
 async function initialize() {
     await nodelink.credentialManager.load();
     await nodelink.sources.loadFolder();
+    nodelink.sources.startSourceLifecycle?.();
     await nodelink.pluginManager.load('voice-worker');
     lastActivityTime = Date.now();
     logger('info', 'Worker', `Worker process ${process.pid} started and initialized.`);
@@ -1593,7 +1599,6 @@ async function processQueue(queueKey) {
         logger('info', 'Worker', 'Worker waking up from hibernation.');
         isHibernating = false;
         setEfficiencyMode(false);
-        nodelink.connectionManager.start();
         startTimers(false);
     }
     const interceptors = nodelink.extensions.workerInterceptors;

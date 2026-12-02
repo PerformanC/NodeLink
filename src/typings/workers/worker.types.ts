@@ -156,6 +156,8 @@ export type WorkerStatsManager = StatsManagerLike & {
  */
 export type WorkerLyricsManager = LyricsManagerLike & {
   loadFolder: () => Promise<void>
+  startSourceLifecycle?: () => void
+  closeSourceLifecycle?: () => Promise<void>
 }
 
 /**
