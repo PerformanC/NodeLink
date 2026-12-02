@@ -1162,7 +1162,7 @@ function parseClient(agent) {
  */
 const httpAgent = new http.Agent({
     keepAlive: true,
-    maxFreeSockets: 32,
+    maxFreeSockets: 16,
     maxSockets: Infinity,
     timeout: 60000
 });
@@ -1172,7 +1172,7 @@ const httpAgent = new http.Agent({
  */
 const httpsAgent = new https.Agent({
     keepAlive: true,
-    maxFreeSockets: 32,
+    maxFreeSockets: 16,
     maxSockets: Infinity,
     timeout: 60000
 });
@@ -1371,6 +1371,16 @@ function getOrCreateHttp2Session(origin, localAddress) {
             catch { }
         }
         activeRequests.clear();
+    });
+    session.setTimeout(60000, () => {
+        if (entry.activeStreams === 0 && !session.closed && !session.destroyed) {
+            entry.closed = true;
+            removeSessionFromPool(entry);
+            try {
+                session.close();
+            }
+            catch { }
+        }
     });
     return entry;
 }

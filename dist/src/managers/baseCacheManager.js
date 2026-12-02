@@ -18,6 +18,7 @@ function getSharedDatabase(dbPath) {
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = NORMAL;
         PRAGMA temp_store = MEMORY;
+        PRAGMA cache_size = -512;
       `);
             sharedDatabase = database;
         }
