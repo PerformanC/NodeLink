@@ -174,6 +174,8 @@ export class FiltersManager extends Transform implements IFiltersManager {
         this.activeFilters.push(instance)
       } else if (instance.isActive?.()) {
         this.activeFilters.push(instance)
+      } else if (FILTER_CLASSES[name]) {
+        delete this.filterInstances[name]
       }
     }
 
