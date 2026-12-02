@@ -273,7 +273,7 @@ export default abstract class BaseCacheManager<T = unknown> {
   }
 
   private _preloadHotEntries(): void {
-    if (!this.stmtRecent) return
+    if (!this.stmtRecent || this.maxHotEntries <= 0) return
     const now = Date.now()
     const rows = this.stmtRecent.all(now, this.maxHotEntries) as Array<{
       key: string
@@ -512,6 +512,7 @@ export default abstract class BaseCacheManager<T = unknown> {
   }
 
   private _insertHotCache(key: string, entry: BaseCacheEntry<T>): void {
+    if (this.maxHotEntries <= 0) return
     if (this.cache.size >= this.maxHotEntries && !this.cache.has(key)) {
       const oldestKey = this.cache.keys().next().value
       if (oldestKey !== undefined) this.cache.delete(oldestKey)

@@ -187,7 +187,7 @@ export default class BaseCacheManager {
         }
     }
     _preloadHotEntries() {
-        if (!this.stmtRecent)
+        if (!this.stmtRecent || this.maxHotEntries <= 0)
             return;
         const now = Date.now();
         const rows = this.stmtRecent.all(now, this.maxHotEntries);
@@ -363,6 +363,8 @@ export default class BaseCacheManager {
         return inHot || inDb;
     }
     _insertHotCache(key, entry) {
+        if (this.maxHotEntries <= 0)
+            return;
         if (this.cache.size >= this.maxHotEntries && !this.cache.has(key)) {
             const oldestKey = this.cache.keys().next().value;
             if (oldestKey !== undefined)

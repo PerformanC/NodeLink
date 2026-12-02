@@ -10,10 +10,9 @@ import WebmOpusDemuxer from '../demuxers/WebmOpus.js';
 import { Decoder as OpusDecoder, Encoder as OpusEncoder } from '../opus/Opus.js';
 import { RingBuffer } from '../structs/RingBuffer.js';
 import { FadeTransformer } from './FadeTransformer.js';
-import { TapeTransformer } from './TapeTransformer.js';
-import { ScratchTransformer } from './ScratchTransformer.js';
 import { FlowController } from './FlowController.js';
 import { FiltersManager } from './filtersManager.js';
+import { canPassthroughWebmOpus, OpusPassthroughTransform } from './OpusPassthrough.js';
 import { VolumeTransformer } from './VolumeTransformer.js';
 import { CrossfadeController } from './CrossfadeController.js';
 import { SilenceDetector } from './SilenceDetector.js';
@@ -1061,7 +1060,7 @@ class MPEGTSDemuxer extends Transform {
             ...options,
             highWaterMark: AUDIO_CONFIG.highWaterMark
         });
-        this.ringBuffer = new RingBuffer(BUFFER_THRESHOLDS.maxCompressed);
+        this.ringBuffer = new RingBuffer(BUFFER_THRESHOLDS.maxCompressed, 64 * 1024);
         this.patPmtId = null;
         this.audioPid = null;
         this.audioPidFound = false;
@@ -1216,7 +1215,7 @@ class AACDecoderStream extends Transform {
         this.isConfigured = false;
         this.ringBuffer = audioSpecificConfig
             ? null
-            : new RingBuffer(AAC_BUFFER_SIZE);
+            : new RingBuffer(AAC_BUFFER_SIZE, 64 * 1024);
         this.resamplingQuality = options.resamplingQuality || 'fastest';
         const decoder = this.decoder;
         /* INFO: MP4 already supplies the config and packet boundaries. */
@@ -1962,6 +1961,7 @@ class WebmOpusSeekTrimTransform extends Transform {
 class StreamAudioResource extends BaseAudioResource {
     nodelink;
     frameCounter = null;
+    opusPassthrough = null;
     protectedLimiterOutput = null;
     webmSeekTimeMs;
     sourceDurationMs;
@@ -2005,6 +2005,32 @@ class StreamAudioResource extends BaseAudioResource {
             ? SupportedFormats.AAC
             : normalizeFormat(type);
         this.pipes = [stream];
+        if (canPassthroughWebmOpus({
+            isWebmOpus: normalizedType === SupportedFormats.OPUS &&
+                _isWebmFormat(type.toLowerCase()),
+            returnPCM,
+            isProtectedMode: mode === 'protected',
+            enableCrossfade,
+            enableAGC,
+            hasSeekOrTrim: Boolean(this.webmSeekTimeMs || this.sourceDurationMs),
+            volume,
+            initialFilters,
+            audioMixer,
+            nodelink
+        })) {
+            const demuxer = new WebmOpusDemuxer();
+            const passthrough = new OpusPassthroughTransform(nodelink, audioMixer, AUDIO_CONFIG.sampleRate, AUDIO_CONFIG.channels);
+            this.opusPassthrough = passthrough;
+            this.pipes.push(demuxer, passthrough);
+            pipeline([stream, demuxer, passthrough], (err) => {
+                if (err && !this._destroyed) {
+                    emitResourceError(passthrough, err);
+                }
+            });
+            this._assignStream(passthrough);
+            this._setupEventHandlers(stream);
+            return;
+        }
         const pcmStream = this._createDecoderPipeline(stream, type, normalizedType, resamplingQuality, directHttpUrl, this.webmSeekTimeMs, this.sourceDurationMs);
         if (returnPCM) {
             this._createPCMOutputPipeline(pcmStream, volume, enableAGC, float32PCMOutput && mode === 'protected');
@@ -2166,27 +2192,16 @@ class StreamAudioResource extends BaseAudioResource {
                 : nodelink.options.playback.audio?.lookaheadMs,
             gateThresholdLUFS: nodelink.options.playback.audio?.gateThresholdLUFS
         });
-        const fadeTransformer = new FadeTransformer({
-            type: 's16le',
-            volume: 1.0,
-            sampleRate: AUDIO_CONFIG.sampleRate,
-            channels: AUDIO_CONFIG.channels
-        });
-        const tapeTransformer = new TapeTransformer({
-            sampleRate: AUDIO_CONFIG.sampleRate,
-            channels: AUDIO_CONFIG.channels
-        });
-        const scratchTransformer = new ScratchTransformer({
-            sampleRate: AUDIO_CONFIG.sampleRate,
-            channels: AUDIO_CONFIG.channels
-        });
-        const silenceDetector = new SilenceDetector({
-            sampleRate: AUDIO_CONFIG.sampleRate,
-            channels: AUDIO_CONFIG.channels,
-            sampleFormat: processingMode === 'protected' ? 'f32le' : 's16le',
-            thresholdDb: nodelink.options.playback.audio?.automix?.silenceThresholdDb ?? -40
-        });
-        const flowController = new FlowController(volumeTransformer, fadeTransformer, tapeTransformer, scratchTransformer, audioMixer, processingMode);
+        const silenceDetector = enableCrossfade || nodelink.options.playback.audio?.automix?.enabled
+            ? new SilenceDetector({
+                sampleRate: AUDIO_CONFIG.sampleRate,
+                channels: AUDIO_CONFIG.channels,
+                sampleFormat: processingMode === 'protected' ? 'f32le' : 's16le',
+                thresholdDb: nodelink.options.playback.audio?.automix?.silenceThresholdDb ??
+                    -40
+            })
+            : null;
+        const flowController = new FlowController(volumeTransformer, undefined, undefined, undefined, audioMixer, processingMode);
         const opusEncoder = new OpusEncoder({
             rate: AUDIO_CONFIG.sampleRate,
             channels: AUDIO_CONFIG.channels,
@@ -2222,8 +2237,14 @@ class StreamAudioResource extends BaseAudioResource {
             streams.push(crossfadeController);
             this.pipes?.push(crossfadeController);
         }
-        streams.push(frameCounter, silenceDetector, filters);
-        this.pipes?.push(frameCounter, silenceDetector, filters);
+        streams.push(frameCounter);
+        this.pipes?.push(frameCounter);
+        if (silenceDetector) {
+            streams.push(silenceDetector);
+            this.pipes?.push(silenceDetector);
+        }
+        streams.push(filters);
+        this.pipes?.push(filters);
         let protectedOutput = null;
         streams.push(flowController);
         this.pipes?.push(flowController);
@@ -2269,7 +2290,9 @@ class StreamAudioResource extends BaseAudioResource {
         this._assignStream(opusEncoder);
     }
     getConsumedMs() {
-        return this.frameCounter?.getConsumedMs() ?? 0;
+        return (this.opusPassthrough?.getConsumedMs() ??
+            this.frameCounter?.getConsumedMs() ??
+            0);
     }
     getAudioProcessingTelemetry() {
         return this.protectedLimiterOutput?.snapshot() ?? null;
@@ -2278,23 +2301,61 @@ class StreamAudioResource extends BaseAudioResource {
         return null;
     }
     getEffectiveRate() {
+        if (this.opusPassthrough)
+            return this.opusPassthrough.getEffectiveRate();
         const filters = this.pipes?.find((p) => p instanceof FiltersManager);
         const flowController = this.pipes?.find((p) => p instanceof FlowController);
         return ((filters?.getRate() ?? 1.0) * (flowController?.getEffectiveRate() ?? 1.0));
     }
+    setVolume(volume) {
+        if (this.opusPassthrough) {
+            this.opusPassthrough.setVolume(volume);
+            return;
+        }
+        super.setVolume(volume);
+    }
+    setFilters(filters) {
+        if (this.opusPassthrough) {
+            this.opusPassthrough.setFilters(filters);
+            return;
+        }
+        super.setFilters(filters);
+    }
+    setFadeVolume(volume) {
+        if (this.opusPassthrough) {
+            this.opusPassthrough.setFadeVolume(volume);
+            return;
+        }
+        super.setFadeVolume(volume);
+    }
+    fadeTo(volume, durationMs, curve) {
+        if (this.opusPassthrough) {
+            this.opusPassthrough.fadeTo(volume, durationMs, curve);
+            return;
+        }
+        super.fadeTo(volume, durationMs, curve);
+    }
     checkTapeRampCompleted() {
+        if (this.opusPassthrough)
+            return this.opusPassthrough.checkTapeRampCompleted();
         if (!this.pipes)
             return false;
         const flowController = this.pipes.find((p) => p instanceof FlowController);
         return flowController?.checkTapeRampCompleted() ?? false;
     }
     checkScratchEffectCompleted() {
+        if (this.opusPassthrough)
+            return this.opusPassthrough.checkScratchEffectCompleted();
         if (!this.pipes)
             return false;
         const flowController = this.pipes.find((p) => p instanceof FlowController);
         return flowController?.checkScratchEffectCompleted() ?? false;
     }
     tapeTo(durationMs, type, curve) {
+        if (this.opusPassthrough) {
+            this.opusPassthrough.tapeTo(durationMs, type, curve);
+            return;
+        }
         if (!this.pipes)
             return;
         const flowController = this.pipes.find((p) => p instanceof FlowController);
@@ -2303,6 +2364,10 @@ class StreamAudioResource extends BaseAudioResource {
         }
     }
     scratchTo(durationMs, style) {
+        if (this.opusPassthrough) {
+            this.opusPassthrough.scratchTo(durationMs, style);
+            return;
+        }
         if (!this.pipes)
             return;
         const flowController = this.pipes.find((p) => p instanceof FlowController);
@@ -2311,6 +2376,10 @@ class StreamAudioResource extends BaseAudioResource {
         }
     }
     setLoudnessNormalizer(enabled) {
+        if (this.opusPassthrough) {
+            this.opusPassthrough.setLoudnessNormalizer(enabled);
+            return;
+        }
         if (!this.pipes)
             return;
         const volumeTransformer = this.pipes.find((p) => p instanceof VolumeTransformer);

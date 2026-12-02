@@ -24,7 +24,7 @@ export default class TrackCacheManager extends BaseCacheManager {
      * Creates a new track cache manager instance.
      * @param nodelink - NodeLink runtime context.
      */
-    constructor(nodelink) {
+    constructor(nodelink, overrides) {
         const password = TrackCacheManager._resolvePassword(nodelink.options);
         const cacheOptions = TrackCacheManager._resolveCacheOptions(nodelink.options);
         super({
@@ -35,6 +35,7 @@ export default class TrackCacheManager extends BaseCacheManager {
             saveDelayMs: DEFAULT_SAVE_DELAY_MS,
             cleanupIntervalMs: cacheOptions.cleanupIntervalMs,
             maxEntries: cacheOptions.maxEntries,
+            maxHotEntries: overrides?.maxHotEntries,
             diskCacheEnabled: nodelink.options.cache?.diskEnabled ?? true
         });
         this.nodelink = nodelink;

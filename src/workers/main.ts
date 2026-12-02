@@ -1725,7 +1725,9 @@ if (createdVoiceRelay) {
 
 nodelink.statsManager = new StatsManager(nodelink)
 nodelink.credentialManager = new CredentialManager(nodelink)
-nodelink.trackCacheManager = new TrackCacheManager(nodelink)
+nodelink.trackCacheManager = new TrackCacheManager(nodelink, {
+  maxHotEntries: config.cluster?.specializedSourceWorker?.enabled ? 0 : undefined
+})
 await nodelink.trackCacheManager.load()
 ;(nodelink as Record<string, unknown>).sourceWorkerManager = {
   execute: executeMasterSourceTask,

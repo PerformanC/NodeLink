@@ -1,9 +1,14 @@
 import { Transform } from 'node:stream';
+import { FadeTransformer } from './FadeTransformer.js';
 import { Float32AudioMixer } from './Float32AudioMixer.js';
 import { int16PcmToFloat32Pcm } from './float32Pcm.js';
+import { ScratchTransformer } from './ScratchTransformer.js';
+import { TapeTransformer } from './TapeTransformer.js';
 const FRAME_SIZE = 3840;
 const EMPTY_BUFFER = Buffer.alloc(0);
 const PROTECTED_FRAME_SIZE = FRAME_SIZE * 2;
+const DEFAULT_SAMPLE_RATE = 48000;
+const DEFAULT_CHANNELS = 2;
 /**
  * Controller that coordinates filters, volume, fading, scratching, and mixing in a single stream.
  * @public
@@ -11,30 +16,48 @@ const PROTECTED_FRAME_SIZE = FRAME_SIZE * 2;
 export class FlowController extends Transform {
     volume;
     fade;
+    createFade;
     tape;
+    createTape;
     scratch;
+    createScratch;
     audioMixer;
     pendingBuffer;
     pendingLength;
     processingMode;
     frameSize;
     float32Mixer;
-    /**
-     * Creates a new FlowController.
-     * @param volume - The VolumeTransformer instance.
-     * @param fade - The FadeTransformer instance.
-     * @param tape - The TapeTransformer instance.
-     * @param scratch - The ScratchTransformer instance.
-     * @param audioMixer - Optional AudioMixer instance.
-     */
     constructor(volume, fade, tape, scratch, audioMixer = null, processingMode = 'legacy') {
         super({
             highWaterMark: (processingMode === 'protected' ? PROTECTED_FRAME_SIZE : FRAME_SIZE) * 4
         });
         this.volume = volume;
-        this.fade = fade;
-        this.tape = tape;
-        this.scratch = scratch;
+        this.fade = typeof fade === 'function' || !fade ? null : fade;
+        this.createFade =
+            typeof fade === 'function'
+                ? fade
+                : () => new FadeTransformer({
+                    type: 's16le',
+                    volume: 1.0,
+                    sampleRate: DEFAULT_SAMPLE_RATE,
+                    channels: DEFAULT_CHANNELS
+                });
+        this.tape = typeof tape === 'function' || !tape ? null : tape;
+        this.createTape =
+            typeof tape === 'function'
+                ? tape
+                : () => new TapeTransformer({
+                    sampleRate: DEFAULT_SAMPLE_RATE,
+                    channels: DEFAULT_CHANNELS
+                });
+        this.scratch = typeof scratch === 'function' || !scratch ? null : scratch;
+        this.createScratch =
+            typeof scratch === 'function'
+                ? scratch
+                : () => new ScratchTransformer({
+                    sampleRate: DEFAULT_SAMPLE_RATE,
+                    channels: DEFAULT_CHANNELS
+                });
         this.audioMixer = audioMixer;
         this.processingMode = processingMode;
         this.frameSize =
@@ -44,31 +67,42 @@ export class FlowController extends Transform {
         this.pendingBuffer = Buffer.allocUnsafe(this.frameSize);
         this.pendingLength = 0;
     }
-    _processFrame(frame) {
-        let output = frame;
+    _applyStages(input) {
+        let output = input;
         if (this.processingMode === 'protected') {
-            const tapeFloat = this.tape.processFloat32;
-            const scratchFloat = this.scratch.processFloat32;
-            if (this.tape.isActive() && !tapeFloat)
-                throw new Error('TapeTransformer does not support Protected Float32 processing');
-            if (this.scratch.isActive() && !scratchFloat)
-                throw new Error('ScratchTransformer does not support Protected Float32 processing');
-            output = tapeFloat ? tapeFloat.call(this.tape, output) : output;
-            output = scratchFloat ? scratchFloat.call(this.scratch, output) : output;
-            const volumeFloat = this.volume.processFloat32;
-            const fadeFloat = this.fade.processFloat32;
-            if (!volumeFloat || !fadeFloat)
+            for (const [name, stage] of [
+                ['TapeTransformer', this.tape],
+                ['ScratchTransformer', this.scratch]
+            ]) {
+                if (!stage)
+                    continue;
+                const fn = stage.processFloat32;
+                if (stage.isActive() && !fn)
+                    throw new Error(`${name} does not support Protected Float32 processing`);
+                if (fn)
+                    output = fn.call(stage, output);
+            }
+            const volumeFloat = this.volume
+                .processFloat32;
+            if (!volumeFloat)
                 throw new Error('Protected flow component lacks Float32 support');
             output = volumeFloat.call(this.volume, output);
-            output = fadeFloat.call(this.fade, output);
-            output = this._mixProtected(output);
-            this.push(output);
-            return;
+            if (this.fade) {
+                const fadeFloat = this.fade
+                    .processFloat32;
+                if (!fadeFloat)
+                    throw new Error('Protected flow component lacks Float32 support');
+                output = fadeFloat.call(this.fade, output);
+            }
+            return this._mixProtected(output);
         }
-        output = this.tape.process(output);
-        output = this.scratch.process(output);
+        if (this.tape)
+            output = this.tape.process(output);
+        if (this.scratch)
+            output = this.scratch.process(output);
         output = this.volume.process(output);
-        output = this.fade.process(output);
+        if (this.fade)
+            output = this.fade.process(output);
         if (this.audioMixer &&
             this.audioMixer.enabled !== false &&
             this.audioMixer.hasActiveLayers()) {
@@ -78,7 +112,10 @@ export class FlowController extends Transform {
             }
             catch (_error) { }
         }
-        this.push(output);
+        return output;
+    }
+    _processFrame(frame) {
+        this.push(this._applyStages(frame));
     }
     _mixProtected(output) {
         if (!this.audioMixer || this.audioMixer.enabled === false)
@@ -108,54 +145,39 @@ export class FlowController extends Transform {
      * Calculates the combined playback rate of internal effects (tape, scratch).
      */
     getEffectiveRate() {
-        return this.tape.getRate() * this.scratch.getRate();
+        return (this.tape?.getRate() ?? 1) * (this.scratch?.getRate() ?? 1);
     }
     /**
      * Sets the fade gain immediately.
      * @param volume - New fade volume.
      */
     setFadeVolume(volume) {
-        this.fade.setGain(volume);
+        ;
+        (this.fade ??= this.createFade()).setGain(volume);
     }
-    /**
-     * Schedules a fade effect.
-     * @param volume - Target volume.
-     * @param durationMs - Duration of the fade in milliseconds.
-     * @param curve - Fading curve type.
-     */
     fadeTo(volume, durationMs, curve) {
-        this.fade.fadeTo(volume, durationMs, curve);
+        ;
+        (this.fade ??= this.createFade()).fadeTo(volume, durationMs, curve);
     }
-    /**
-     * Schedules a tape effect.
-     * @param durationMs - Duration of the ramp in milliseconds.
-     * @param type - Ramp type ('start' or 'stop').
-     * @param curve - Fading curve type.
-     */
     tapeTo(durationMs, type, curve) {
-        if (this.processingMode === 'protected' &&
-            !('processFloat32' in this.tape)) {
+        const tape = (this.tape ??= this.createTape());
+        if (this.processingMode === 'protected' && !('processFloat32' in tape)) {
             throw new Error('Tape effects are not available in Protected mode until Float32 resampling is supported');
         }
-        this.tape.tapeTo(durationMs, type, curve);
+        tape.tapeTo(durationMs, type, curve);
     }
-    /**
-     * Schedules a scratch effect.
-     * @param durationMs - Duration of the scratch movement.
-     * @param style - The style of scratch to apply.
-     */
     scratchTo(durationMs, style) {
-        if (this.processingMode === 'protected' &&
-            !('processFloat32' in this.scratch)) {
+        const scratch = (this.scratch ??= this.createScratch());
+        if (this.processingMode === 'protected' && !('processFloat32' in scratch)) {
             throw new Error('Scratch effects are not available in Protected mode until Float32 resampling is supported');
         }
-        this.scratch.scratchTo(durationMs, style);
+        scratch.scratchTo(durationMs, style);
     }
     checkTapeRampCompleted() {
-        return this.tape.checkRampCompleted();
+        return this.tape?.checkRampCompleted() ?? false;
     }
     checkScratchEffectCompleted() {
-        return this.scratch.checkEffectCompleted();
+        return this.scratch?.checkEffectCompleted() ?? false;
     }
     setLoudnessNormalizer(enabled) {
         if ('setAGCEnabled' in this.volume) {
@@ -210,41 +232,7 @@ export class FlowController extends Transform {
             : EMPTY_BUFFER;
         this.pendingLength = 0;
         if (remaining.length > 0) {
-            if (this.processingMode === 'protected') {
-                const tapeFloat = this.tape.processFloat32;
-                const scratchFloat = this.scratch.processFloat32;
-                const volumeFloat = this.volume.processFloat32;
-                const fadeFloat = this.fade.processFloat32;
-                if (this.tape.isActive() && !tapeFloat)
-                    throw new Error('TapeTransformer does not support Protected Float32 processing');
-                if (this.scratch.isActive() && !scratchFloat)
-                    throw new Error('ScratchTransformer does not support Protected Float32 processing');
-                if (!volumeFloat || !fadeFloat)
-                    throw new Error('Protected flow component lacks Float32 support');
-                remaining = tapeFloat ? tapeFloat.call(this.tape, remaining) : remaining;
-                remaining = scratchFloat
-                    ? scratchFloat.call(this.scratch, remaining)
-                    : remaining;
-                remaining = volumeFloat.call(this.volume, remaining);
-                remaining = fadeFloat.call(this.fade, remaining);
-                remaining = this._mixProtected(remaining);
-            }
-            else {
-                remaining = this.tape.process(remaining);
-                remaining = this.scratch.process(remaining);
-                remaining = this.volume.process(remaining);
-                remaining = this.fade.process(remaining);
-            }
-            if (this.processingMode !== 'protected' &&
-                this.audioMixer &&
-                this.audioMixer.enabled !== false &&
-                this.audioMixer.hasActiveLayers()) {
-                try {
-                    const layerChunks = this.audioMixer.readLayerChunks(remaining.length);
-                    remaining = this.audioMixer.mixBuffers(remaining, layerChunks);
-                }
-                catch (_error) { }
-            }
+            remaining = this._applyStages(remaining);
             const finalRemainder = remaining.length % (this.processingMode === 'protected' ? 8 : 4);
             if (finalRemainder > 0) {
                 remaining = remaining.subarray(0, remaining.length - finalRemainder);
@@ -252,11 +240,13 @@ export class FlowController extends Transform {
             if (remaining.length > 0)
                 this.push(remaining);
         }
-        const silence = Buffer.alloc(this.frameSize, 0);
-        let drainLimit = 500;
-        while ((this.scratch.isActive() || this.tape.isActive()) &&
-            drainLimit-- > 0) {
-            this._processFrame(silence);
+        if (this.scratch?.isActive() || this.tape?.isActive()) {
+            const silence = Buffer.alloc(this.frameSize, 0);
+            let drainLimit = 500;
+            while ((this.scratch?.isActive() || this.tape?.isActive()) &&
+                drainLimit-- > 0) {
+                this._processFrame(silence);
+            }
         }
         callback();
     }

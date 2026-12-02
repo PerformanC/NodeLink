@@ -56,6 +56,10 @@ import { TapeTransformer } from './TapeTransformer.ts'
 import { ScratchTransformer } from './ScratchTransformer.ts'
 import { FlowController } from './FlowController.ts'
 import { FiltersManager } from './filtersManager.ts'
+import {
+  canPassthroughWebmOpus,
+  OpusPassthroughTransform
+} from './OpusPassthrough.ts'
 import { VolumeTransformer } from './VolumeTransformer.ts'
 import {
   CrossfadeController,
@@ -1460,7 +1464,8 @@ class MPEGTSDemuxer extends Transform {
     })
 
     this.ringBuffer = new RingBuffer(
-      BUFFER_THRESHOLDS.maxCompressed
+      BUFFER_THRESHOLDS.maxCompressed,
+      64 * 1024
     ) as unknown as RingBufferLike
     this.patPmtId = null
     this.audioPid = null
@@ -1647,7 +1652,7 @@ class AACDecoderStream extends Transform {
     this.isConfigured = false
     this.ringBuffer = audioSpecificConfig
       ? null
-      : (new RingBuffer(AAC_BUFFER_SIZE) as unknown as RingBufferLike)
+      : (new RingBuffer(AAC_BUFFER_SIZE, 64 * 1024) as unknown as RingBufferLike)
     this.resamplingQuality = options.resamplingQuality || 'fastest'
 
     const decoder = this.decoder
@@ -2503,6 +2508,7 @@ class WebmOpusSeekTrimTransform extends Transform {
 class StreamAudioResource extends BaseAudioResource {
   private nodelink: NodeLink
   private frameCounter: PCMFrameCounter | null = null
+  private opusPassthrough: OpusPassthroughTransform | null = null
   private protectedLimiterOutput: ProtectedLimiterOutput | null = null
   private readonly webmSeekTimeMs: number | null
   readonly sourceDurationMs: number | null
@@ -2573,6 +2579,44 @@ class StreamAudioResource extends BaseAudioResource {
       : normalizeFormat(type)
 
     this.pipes = [stream]
+
+    if (
+      canPassthroughWebmOpus({
+        isWebmOpus:
+          normalizedType === SupportedFormats.OPUS &&
+          _isWebmFormat(type.toLowerCase()),
+        returnPCM,
+        isProtectedMode: mode === 'protected',
+        enableCrossfade,
+        enableAGC,
+        hasSeekOrTrim: Boolean(this.webmSeekTimeMs || this.sourceDurationMs),
+        volume,
+        initialFilters,
+        audioMixer,
+        nodelink
+      })
+    ) {
+      const demuxer = new WebmOpusDemuxer()
+      const passthrough = new OpusPassthroughTransform(
+        nodelink,
+        audioMixer,
+        AUDIO_CONFIG.sampleRate,
+        AUDIO_CONFIG.channels
+      )
+      this.opusPassthrough = passthrough
+      this.pipes.push(demuxer, passthrough)
+      pipeline(
+        [stream, demuxer, passthrough] as unknown as Readable[],
+        (err: Error | null): void => {
+          if (err && !this._destroyed) {
+            emitResourceError(passthrough, err)
+          }
+        }
+      )
+      this._assignStream(passthrough)
+      this._setupEventHandlers(stream)
+      return
+    }
 
     const pcmStream = this._createDecoderPipeline(
       stream,
@@ -2852,34 +2896,23 @@ class StreamAudioResource extends BaseAudioResource {
           : nodelink.options.playback.audio?.lookaheadMs,
       gateThresholdLUFS: nodelink.options.playback.audio?.gateThresholdLUFS
     })
-    const fadeTransformer = new FadeTransformer({
-      type: 's16le',
-      volume: 1.0,
-      sampleRate: AUDIO_CONFIG.sampleRate,
-      channels: AUDIO_CONFIG.channels
-    })
-    const tapeTransformer = new TapeTransformer({
-      sampleRate: AUDIO_CONFIG.sampleRate,
-      channels: AUDIO_CONFIG.channels
-    })
-    const scratchTransformer = new ScratchTransformer({
-      sampleRate: AUDIO_CONFIG.sampleRate,
-      channels: AUDIO_CONFIG.channels
-    })
-
-    const silenceDetector = new SilenceDetector({
-      sampleRate: AUDIO_CONFIG.sampleRate,
-      channels: AUDIO_CONFIG.channels,
-      sampleFormat: processingMode === 'protected' ? 'f32le' : 's16le',
-      thresholdDb:
-        nodelink.options.playback.audio?.automix?.silenceThresholdDb ?? -40
-    })
+    const silenceDetector =
+      enableCrossfade || nodelink.options.playback.audio?.automix?.enabled
+        ? new SilenceDetector({
+            sampleRate: AUDIO_CONFIG.sampleRate,
+            channels: AUDIO_CONFIG.channels,
+            sampleFormat: processingMode === 'protected' ? 'f32le' : 's16le',
+            thresholdDb:
+              nodelink.options.playback.audio?.automix?.silenceThresholdDb ??
+              -40
+          })
+        : null
 
     const flowController = new FlowController(
       volumeTransformer,
-      fadeTransformer,
-      tapeTransformer,
-      scratchTransformer,
+      undefined,
+      undefined,
+      undefined,
       audioMixer,
       processingMode
     )
@@ -2923,8 +2956,14 @@ class StreamAudioResource extends BaseAudioResource {
       streams.push(crossfadeController)
       this.pipes?.push(crossfadeController)
     }
-    streams.push(frameCounter, silenceDetector, filters)
-    this.pipes?.push(frameCounter, silenceDetector, filters)
+    streams.push(frameCounter)
+    this.pipes?.push(frameCounter)
+    if (silenceDetector) {
+      streams.push(silenceDetector)
+      this.pipes?.push(silenceDetector)
+    }
+    streams.push(filters)
+    this.pipes?.push(filters)
     let protectedOutput: ProtectedLimiterOutput | null = null
     streams.push(flowController)
     this.pipes?.push(flowController)
@@ -2979,7 +3018,11 @@ class StreamAudioResource extends BaseAudioResource {
   }
 
   getConsumedMs(): number {
-    return this.frameCounter?.getConsumedMs() ?? 0
+    return (
+      this.opusPassthrough?.getConsumedMs() ??
+      this.frameCounter?.getConsumedMs() ??
+      0
+    )
   }
 
   override getAudioProcessingTelemetry() {
@@ -2991,6 +3034,7 @@ class StreamAudioResource extends BaseAudioResource {
   }
 
   override getEffectiveRate(): number {
+    if (this.opusPassthrough) return this.opusPassthrough.getEffectiveRate()
     const filters = this.pipes?.find((p) => p instanceof FiltersManager) as
       | FiltersManager
       | undefined
@@ -3002,7 +3046,41 @@ class StreamAudioResource extends BaseAudioResource {
     )
   }
 
+  override setVolume(volume: number): void {
+    if (this.opusPassthrough) {
+      this.opusPassthrough.setVolume(volume)
+      return
+    }
+    super.setVolume(volume)
+  }
+
+  override setFilters(filters: FiltersState): void {
+    if (this.opusPassthrough) {
+      this.opusPassthrough.setFilters(filters)
+      return
+    }
+    super.setFilters(filters)
+  }
+
+  override setFadeVolume(volume: number): void {
+    if (this.opusPassthrough) {
+      this.opusPassthrough.setFadeVolume(volume)
+      return
+    }
+    super.setFadeVolume(volume)
+  }
+
+  override fadeTo(volume: number, durationMs: number, curve?: string): void {
+    if (this.opusPassthrough) {
+      this.opusPassthrough.fadeTo(volume, durationMs, curve)
+      return
+    }
+    super.fadeTo(volume, durationMs, curve)
+  }
+
   override checkTapeRampCompleted(): boolean {
+    if (this.opusPassthrough)
+      return this.opusPassthrough.checkTapeRampCompleted()
     if (!this.pipes) return false
 
     const flowController = this.pipes.find(
@@ -3012,6 +3090,8 @@ class StreamAudioResource extends BaseAudioResource {
   }
 
   override checkScratchEffectCompleted(): boolean {
+    if (this.opusPassthrough)
+      return this.opusPassthrough.checkScratchEffectCompleted()
     if (!this.pipes) return false
 
     const flowController = this.pipes.find(
@@ -3025,6 +3105,10 @@ class StreamAudioResource extends BaseAudioResource {
     type: 'start' | 'stop',
     curve?: string
   ): void {
+    if (this.opusPassthrough) {
+      this.opusPassthrough.tapeTo(durationMs, type, curve)
+      return
+    }
     if (!this.pipes) return
 
     const flowController = this.pipes.find(
@@ -3039,6 +3123,10 @@ class StreamAudioResource extends BaseAudioResource {
     durationMs: number,
     style: import('../../typings/playback/processing.types.ts').ScratchStyle
   ): void {
+    if (this.opusPassthrough) {
+      this.opusPassthrough.scratchTo(durationMs, style)
+      return
+    }
     if (!this.pipes) return
 
     const flowController = this.pipes.find(
@@ -3050,6 +3138,10 @@ class StreamAudioResource extends BaseAudioResource {
   }
 
   override setLoudnessNormalizer(enabled: boolean): void {
+    if (this.opusPassthrough) {
+      this.opusPassthrough.setLoudnessNormalizer(enabled)
+      return
+    }
     if (!this.pipes) return
 
     const volumeTransformer = this.pipes.find(
