@@ -61,7 +61,7 @@ function getEnabledFilterNames(enabledFilters) {
  * @returns Promise resolving to the list of enabled source manager names.
  */
 async function getSourceManagers(nodelink) {
-    if (nodelink.workerManager) {
+    if (nodelink.workerManager || nodelink.sourceWorkerManager) {
         return nodelink.getSourcesFromWorker();
     }
     if (!nodelink.sources) {

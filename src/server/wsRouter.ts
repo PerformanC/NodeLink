@@ -309,6 +309,16 @@ function _handleGatewayUpgrade(
     return
   }
 
+  const voiceMatch = pathname.match(VOICE_PATH_RE)
+  const isMainWs = pathname === '/v4/websocket'
+  if (
+    context.options.playback.disablePlayers &&
+    (isMainWs || voiceMatch)
+  ) {
+    reject(404, 'Not Found', 'Discord players are disabled on this server.')
+    return
+  }
+
   const clientName = _getHeader(request.headers, 'client-name')
   const clientInfo = parseClient(clientName) as ClientInfo
   if (!clientInfo) {
@@ -326,10 +336,8 @@ function _handleGatewayUpgrade(
     sessionId = undefined
   }
 
-  const voiceMatch = pathname.match(VOICE_PATH_RE)
   const liveMatch = pathname.match(LIVE_PATH_RE)
-  const isGateway =
-    pathname === '/v4/websocket' || Boolean(voiceMatch) || Boolean(liveMatch)
+  const isGateway = isMainWs || Boolean(voiceMatch) || Boolean(liveMatch)
 
   if (!isGateway) {
     reject(404, 'Not Found', 'Invalid path for WebSocket upgrade.')

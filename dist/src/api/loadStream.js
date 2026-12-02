@@ -1,5 +1,6 @@
+import { createPcmResponse } from '../playback/pcmRange.js';
 import { Buffer } from 'node:buffer';
-import { Readable, pipeline } from 'node:stream';
+import { pipeline } from 'node:stream';
 import { decodeTrack, logger, makeRequest, sendErrorResponse } from '../utils.js';
 /**
  * Cached dynamic import for the stream processor module.
@@ -81,86 +82,23 @@ function getLoadStreamRuntime(nodelink) {
     }
     return runtime;
 }
-/**
- * Checks whether a value is a finite number.
- *
- * @param value - Candidate numeric value.
- * @returns `true` when the value is a finite number.
- */
-function isFiniteNumber(value) {
-    return typeof value === 'number' && Number.isFinite(value);
-}
-/**
- * Normalizes the optional filters payload.
- *
- * @param value - Candidate filters object.
- * @returns Valid filters payload, `false` when the value is invalid, or an
- * empty filter state when omitted.
- */
-function normalizeFilters(value) {
-    if (value === undefined) {
-        return {};
-    }
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-        return false;
-    }
-    return value;
-}
-/**
- * Extracts request data from a `POST` body payload.
- *
- * @param body - Parsed request body.
- * @returns Normalized request data, or `null` when validation fails.
- */
-function getLoadStreamInputFromBody(body) {
-    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+function normalizeLoadStreamInput({ encodedTrack, volume = 100, position = 0, filters = {}, format: requestedFormat, itag, listFormats }, defaultFormat) {
+    const format = normalizeOutputFormat(listFormats ? 'formats' : requestedFormat, defaultFormat);
+    if (typeof encodedTrack !== 'string' ||
+        !encodedTrack.trim() ||
+        !Number.isFinite(volume) ||
+        volume < 0 ||
+        volume > 1000 ||
+        !Number.isFinite(position) ||
+        position < 0 ||
+        !filters ||
+        typeof filters !== 'object' ||
+        Array.isArray(filters) ||
+        (itag !== undefined && (!Number.isInteger(itag) || itag <= 0)) ||
+        !format) {
         return null;
     }
-    const payload = body;
-    if (typeof payload.encodedTrack !== 'string' ||
-        payload.encodedTrack.trim() === '') {
-        return null;
-    }
-    if (payload.volume !== undefined) {
-        if (!isFiniteNumber(payload.volume) ||
-            payload.volume < 0 ||
-            payload.volume > 1000) {
-            return null;
-        }
-    }
-    if (payload.position !== undefined) {
-        if (!isFiniteNumber(payload.position) || payload.position < 0) {
-            return null;
-        }
-    }
-    const filters = normalizeFilters(payload.filters);
-    if (filters === false) {
-        return null;
-    }
-    let itag;
-    if (payload.itag !== undefined) {
-        if (!isFiniteNumber(payload.itag) ||
-            !Number.isInteger(payload.itag) ||
-            payload.itag <= 0) {
-            return null;
-        }
-        itag = payload.itag;
-    }
-    const formatValue = payload.listFormats
-        ? 'formats'
-        : payload.format;
-    const format = normalizeOutputFormat(formatValue);
-    if (!format) {
-        return null;
-    }
-    return {
-        encodedTrack: payload.encodedTrack,
-        volume: payload.volume ?? 100,
-        position: payload.position ?? 0,
-        filters,
-        format,
-        itag
-    };
+    return { encodedTrack, volume, position, filters, format, itag };
 }
 /**
  * Parses the `filters` query parameter.
@@ -189,9 +127,9 @@ function getFiltersFromQuery(parsedUrl) {
  * Normalizes the requested representation. The format must stay identical
  * across the initial request and every subsequent Range request.
  */
-function normalizeOutputFormat(value) {
+function normalizeOutputFormat(value, defaultFormat) {
     if (value === undefined || value === null || value === '') {
-        return 'raw';
+        return defaultFormat;
     }
     if (typeof value !== 'string') {
         return null;
@@ -258,119 +196,31 @@ function parseSingleByteRange(header, totalSize) {
     };
 }
 /**
- * Creates a stream that skips an exact number of source bytes and emits no
- * more than the requested byte count. It keeps backpressure through the
- * Readable async iterator and destroys the source on early termination.
- */
-function createPcmRangeStream(source, bytesToSkip, bytesToSend) {
-    return Readable.from((async function* () {
-        let skipRemaining = bytesToSkip;
-        let sendRemaining = bytesToSend;
-        for await (const value of source) {
-            const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
-            let offset = 0;
-            if (skipRemaining > 0) {
-                const skipped = Math.min(skipRemaining, chunk.length);
-                skipRemaining -= skipped;
-                offset += skipped;
-            }
-            if (offset >= chunk.length || sendRemaining <= 0) {
-                if (sendRemaining <= 0) {
-                    break;
-                }
-                continue;
-            }
-            const available = chunk.length - offset;
-            const count = Math.min(available, sendRemaining);
-            if (count > 0) {
-                yield chunk.subarray(offset, offset + count);
-                sendRemaining -= count;
-            }
-            if (sendRemaining <= 0) {
-                break;
-            }
-        }
-        if (skipRemaining > 0 || sendRemaining > 0) {
-            throw new Error(`PCM range ended early (skip remaining: ${skipRemaining}, bytes remaining: ${sendRemaining}).`);
-        }
-    })(), {
-        objectMode: false,
-        highWaterMark: 19200
-    });
-}
-/**
  * Extracts request data from the query string used by `GET /loadStream`.
  *
  * @param parsedUrl - Parsed request URL.
  * @returns Normalized request data, or `null` when validation fails.
  */
-function getLoadStreamInputFromQuery(parsedUrl) {
-    const encodedTrack = parsedUrl.searchParams.get('encodedTrack')?.trim();
-    if (!encodedTrack) {
-        return null;
-    }
-    const volumeParam = parsedUrl.searchParams.get('volume');
-    const positionParam = parsedUrl.searchParams.get('position') ?? parsedUrl.searchParams.get('t');
-    const volume = volumeParam === null || volumeParam === '' ? 100 : Number(volumeParam);
-    const position = positionParam === null || positionParam === '' ? 0 : Number(positionParam);
-    if (!Number.isFinite(volume) || volume < 0 || volume > 1000) {
-        return null;
-    }
-    if (!Number.isFinite(position) || position < 0) {
-        return null;
-    }
-    const filters = getFiltersFromQuery(parsedUrl) ?? {};
-    const listFormatsFlag = parsedUrl.searchParams.get('formats') === 'true' ||
-        parsedUrl.searchParams.get('listFormats') === 'true';
-    const formatParam = listFormatsFlag
-        ? 'formats'
-        : parsedUrl.searchParams.get('format');
-    const format = normalizeOutputFormat(formatParam ?? undefined);
-    if (!format) {
-        return null;
-    }
-    const itagParam = parsedUrl.searchParams.get('itag');
-    let itag;
-    if (itagParam !== null && itagParam !== '') {
-        const parsedItag = Number(itagParam);
-        if (!Number.isInteger(parsedItag) || parsedItag <= 0) {
+function getLoadStreamInput(req, parsedUrl, defaultFormat) {
+    if (req.method === 'POST') {
+        const { body } = req;
+        if (!body || typeof body !== 'object' || Array.isArray(body))
             return null;
-        }
-        itag = parsedItag;
+        return normalizeLoadStreamInput(body, defaultFormat);
     }
-    return {
-        encodedTrack,
-        volume,
-        position,
-        filters,
-        format,
-        itag
-    };
-}
-/**
- * Extracts normalized request data regardless of HTTP method.
- *
- * @param req - Incoming HTTP request.
- * @param parsedUrl - Parsed request URL.
- * @returns Normalized request data, or `null` when validation fails.
- */
-function getLoadStreamInput(req, parsedUrl) {
-    const input = req.method === 'POST'
-        ? getLoadStreamInputFromBody(req.body)
-        : getLoadStreamInputFromQuery(parsedUrl);
-    if (!input)
-        return null;
-    return input;
-}
-/**
- * Casts the full runtime to the runtime contract required by the
- * stream processor.
- *
- * @param nodelink - Load stream runtime.
- * @returns Runtime view consumed by the stream processor.
- */
-function getStreamProcessorRuntime(nodelink) {
-    return nodelink;
+    const query = parsedUrl.searchParams;
+    const volume = query.get('volume');
+    const position = query.get('position') ?? query.get('t');
+    const itag = query.get('itag');
+    return normalizeLoadStreamInput({
+        encodedTrack: query.get('encodedTrack')?.trim(),
+        volume: volume ? Number(volume) : undefined,
+        position: position ? Number(position) : undefined,
+        itag: itag ? Number(itag) : undefined,
+        filters: getFiltersFromQuery(parsedUrl),
+        format: query.get('format') ?? undefined,
+        listFormats: query.get('formats') === 'true' || query.get('listFormats') === 'true'
+    }, defaultFormat);
 }
 /**
  * Resolves the track URL required for streaming.
@@ -380,6 +230,13 @@ function getStreamProcessorRuntime(nodelink) {
  * @returns Promise resolving to the track URL response.
  */
 async function getTrackUrlResult(nodelink, decodedTrack, itag) {
+    if (nodelink.sourceWorkerManager?.hasAvailableWorkers) {
+        return nodelink.sourceWorkerManager.execute('getTrackUrl', {
+            track: decodedTrack.info,
+            itag,
+            includeStreamCapabilities: true
+        });
+    }
     if (nodelink.workerManager) {
         const worker = nodelink.workerManager.getBestWorker();
         return await nodelink.workerManager.execute(worker, 'getTrackUrl', {
@@ -436,7 +293,10 @@ function parseMimeMetadata(mimeType) {
         return { type: 'audio', format: null, codec: null };
     }
     const [basePart = '', paramsPart = ''] = mimeType.split(';');
-    const [mediaKind = '', subType = ''] = basePart.trim().toLowerCase().split('/');
+    const [mediaKind = '', subType = ''] = basePart
+        .trim()
+        .toLowerCase()
+        .split('/');
     const codecMatch = /codecs="([^"]+)"/i.exec(paramsPart);
     const codec = codecMatch?.[1] ?? null;
     let type = 'audio';
@@ -571,7 +431,10 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
         sendErrorResponse(req, res, 404, 'Not Found', 'The requested route was not found.', parsedUrl.pathname);
         return;
     }
-    const input = getLoadStreamInput(req, parsedUrl);
+    const defaultFormat = runtime.options.playback.disablePlayers
+        ? 'passthrough'
+        : 'raw';
+    const input = getLoadStreamInput(req, parsedUrl, defaultFormat);
     if (!input) {
         sendErrorResponse(req, res, 400, 'Bad Request', 'Invalid parameters. `format` must be `raw`, `wav`, `passthrough` (`original`/`source`), or `formats`.', parsedUrl.pathname);
         return;
@@ -580,6 +443,7 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
     let pcmStream = null;
     let fetchedStream = null;
     let clientClosed = false;
+    const requestLifetime = new AbortController();
     const cleanup = () => {
         destroyStream(pcmStream);
         destroyStream(fetchedStream);
@@ -599,6 +463,7 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
     const onResponseClose = () => {
         if (!streamResponse.writableEnded) {
             clientClosed = true;
+            requestLifetime.abort();
             cleanup();
         }
     };
@@ -610,7 +475,9 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
             !Number.isFinite(trackDurationMs) ||
             trackDurationMs <= 0;
         if (input.format === 'formats' || input.format === 'passthrough') {
-            if (!runtime.sources && !runtime.workerManager) {
+            if (!runtime.sources &&
+                !runtime.workerManager &&
+                !runtime.sourceWorkerManager?.hasAvailableWorkers) {
                 sendErrorResponse(req, res, 503, 'Service Unavailable', 'Sources manager is not available for loadStream.', parsedUrl.pathname);
                 return;
             }
@@ -773,27 +640,35 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
                 return;
             }
             if (runtime.sourceWorkerManager) {
-                const delegated = runtime.sourceWorkerManager.delegate(req, res, 'loadStream', {
-                    decodedTrackInfo: decodedTrack.info,
-                    volume: 100,
+                const payload = {
+                    decodedTrackInfo: {
+                        ...decodedTrack.info,
+                        uri: decodedTrack.info.uri ?? ''
+                    },
                     position: seekPositionMs,
-                    filters: {},
-                    itag: input.itag,
-                    passthrough: true
-                }, {
-                    statusCode: 200,
-                    headers: sourcePassthroughHeaders
-                });
-                if (delegated) {
+                    passthrough: true,
+                    resolvedTrackUrl: urlResult
+                };
+                fetchedStream = await runtime.sourceWorkerManager.openLoadStream(payload, requestLifetime.signal);
+                if (clientClosed) {
+                    cleanup();
                     return;
                 }
+                if (fetchedStream) {
+                    streamResponse.writeHead(200, sourcePassthroughHeaders);
+                    pipeline(fetchedStream, streamResponse, cleanup);
+                    return;
+                }
+                if (runtime.sourceWorkerManager.delegate(req, res, 'loadStream', payload, {
+                    statusCode: 200,
+                    headers: sourcePassthroughHeaders
+                }))
+                    return;
             }
             if (!runtime.sources && runtime.workerManager) {
                 const delegated = runtime.workerManager.delegateStream(req, res, {
                     decodedTrackInfo: decodedTrack.info,
-                    volume: 100,
                     position: seekPositionMs,
-                    filters: {},
                     itag: input.itag,
                     passthrough: true
                 }, {
@@ -851,9 +726,7 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
         // `bytes=0-` requests the complete representation. Sending it as a normal
         // 200 stream avoids claiming an exact Content-Length based only on track
         // metadata; the decoder remains free to finish at its actual EOF.
-        const isFullOpenEndedRange = !isLiveStream &&
-            fullTrackFileSize > 0 &&
-            /^bytes=0-$/i.test(rangeHeader);
+        const isFullOpenEndedRange = !isLiveStream && fullTrackFileSize > 0 && /^bytes=0-$/i.test(rangeHeader);
         let parsedRange = isLiveStream
             ? { kind: 'ignore' }
             : parseSingleByteRange(rangeHeader || undefined, fullTrackFileSize);
@@ -889,9 +762,7 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
         let rangeEnd = activeRange
             ? activeRange.end
             : Math.max(totalFileSize - 1, 0);
-        let rangeLength = isRangeRequest
-            ? rangeEnd - rangeStart + 1
-            : totalFileSize;
+        let rangeLength = isRangeRequest ? rangeEnd - rangeStart + 1 : totalFileSize;
         let rangeHeaderBytesToSend = null;
         let pcmSkipBytes = 0;
         let pcmBytesToSend = rangeLength;
@@ -921,9 +792,7 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
             }
         }
         const commonHeaders = {
-            'Content-Type': isWav
-                ? 'audio/wav'
-                : LOAD_STREAM_HEADERS['Content-Type'],
+            'Content-Type': isWav ? 'audio/wav' : LOAD_STREAM_HEADERS['Content-Type'],
             'Accept-Ranges': isLiveStream ? 'none' : 'bytes',
             'Access-Control-Allow-Origin': '*',
             'Access-Control-Expose-Headers': 'Content-Range, Accept-Ranges, Content-Length'
@@ -951,11 +820,11 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
             parsedRange = parseSingleByteRange(rangeHeader || undefined, fullTrackFileSize);
             if (parsedRange.kind === 'unsatisfiable')
                 return false;
-            isRangeRequest =
-                parsedRange.kind === 'range' && !isFullOpenEndedRange;
-            baseFrame = isRangeRequest || isFullOpenEndedRange
-                ? 0
-                : Math.min(requestedStartFrame, totalTrackFrames);
+            isRangeRequest = parsedRange.kind === 'range' && !isFullOpenEndedRange;
+            baseFrame =
+                isRangeRequest || isFullOpenEndedRange
+                    ? 0
+                    : Math.min(requestedStartFrame, totalTrackFrames);
             basePositionMs = baseFrame / (PCM_SAMPLE_RATE / 1000);
             totalPcmBytes = fullTrackPcmBytes - baseFrame * PCM_BLOCK_ALIGN;
             totalFileSize = totalPcmBytes + (isWav ? WAV_HEADER_SIZE : 0);
@@ -966,9 +835,7 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
             rangeEnd = nextActiveRange
                 ? nextActiveRange.end
                 : Math.max(totalFileSize - 1, 0);
-            rangeLength = isRangeRequest
-                ? rangeEnd - rangeStart + 1
-                : totalFileSize;
+            rangeLength = isRangeRequest ? rangeEnd - rangeStart + 1 : totalFileSize;
             rangeHeaderBytesToSend = null;
             pcmSkipBytes = 0;
             pcmBytesToSend = rangeLength;
@@ -1028,19 +895,70 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
         if (clientClosed) {
             return;
         }
-        if (runtime.sourceWorkerManager) {
-            const delegated = runtime.sourceWorkerManager.delegate(req, res, 'loadStream', {
-                decodedTrackInfo: decodedTrack.info,
-                volume: input.volume,
-                position: streamStartPositionMs,
-                filters: input.filters
-            }, {
-                statusCode: isRangeRequest ? 206 : 200,
-                headers: effectiveHeaders
+        const getPcmHeader = () => {
+            if (isRangeRequest)
+                return rangeHeaderBytesToSend;
+            if (isWav)
+                return createWavHeader(isLiveStream ? null : totalPcmBytes);
+            return undefined;
+        };
+        const writePcmResponse = (source) => {
+            const body = createPcmResponse(source, getPcmHeader(), pcmSkipBytes, isRangeRequest ? pcmBytesToSend : undefined);
+            streamResponse.writeHead(isRangeRequest ? 206 : 200, effectiveHeaders);
+            pipeline(body, streamResponse, (error) => {
+                if (error &&
+                    !clientClosed &&
+                    error.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
+                    logger('error', 'LoadStream', `PCM output failed for ${decodedTrack.info.title}: ${error.message}`);
+                }
+                cleanup();
             });
-            if (delegated) {
+        };
+        let resolvedTrackUrl;
+        const payload = {
+            decodedTrackInfo: {
+                ...decodedTrack.info,
+                uri: decodedTrack.info.uri ?? ''
+            },
+            volume: input.volume,
+            position: streamStartPositionMs,
+            filters: { ...input.filters },
+            itag: input.itag
+        };
+        if (runtime.sourceWorkerManager) {
+            const transport = runtime.options.cluster?.streamTransport;
+            if (transport?.enabled &&
+                transport.preset !== 'off' &&
+                transport.preset !== 'full-offload' &&
+                runtime.sourceWorkerManager.hasAvailableWorkers) {
+                try {
+                    resolvedTrackUrl = await getTrackUrlResult(runtime, decodedTrack, input.itag);
+                    if (!resolvedTrackUrl.exception)
+                        payload.resolvedTrackUrl = resolvedTrackUrl;
+                }
+                catch (error) {
+                    logger('debug', 'LoadStream', 'Worker could not resolve transport routing metadata', error);
+                }
+            }
+            pcmStream = await runtime.sourceWorkerManager.openLoadStream(payload, requestLifetime.signal);
+            if (clientClosed) {
+                cleanup();
                 return;
             }
+            if (pcmStream) {
+                writePcmResponse(pcmStream);
+                return;
+            }
+            payload.representation = {
+                header: getPcmHeader()?.toString('base64'),
+                skip: pcmSkipBytes,
+                length: isRangeRequest ? pcmBytesToSend : undefined
+            };
+            if (runtime.sourceWorkerManager.delegate(req, res, 'loadStream', payload, {
+                statusCode: isRangeRequest ? 206 : 200,
+                headers: effectiveHeaders
+            }))
+                return;
         }
         if (!runtime.sources && runtime.workerManager) {
             const delegated = runtime.workerManager.delegateStream(req, res, {
@@ -1062,7 +980,8 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
             sendErrorResponse(req, res, 503, 'Service Unavailable', 'Sources manager is not available for loadStream.', parsedUrl.pathname);
             return;
         }
-        const urlResult = await getTrackUrlResult(runtime, decodedTrack);
+        const urlResult = resolvedTrackUrl ??
+            (await getTrackUrlResult(runtime, decodedTrack, input.itag));
         if (clientClosed) {
             return;
         }
@@ -1074,13 +993,13 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
         if (clientClosed) {
             return;
         }
-        const streamProcessorRuntime = getStreamProcessorRuntime(runtime);
+        const streamProcessorRuntime = runtime;
         const sourceName = decodedTrack.info.sourceName;
         const isHls = urlResult.protocol === 'hls';
         const isSabr = urlResult.protocol === 'sabr';
         const isLocal = sourceName === 'local';
         if (urlResult.url && !isHls && !isLocal && !isSabr) {
-            const resource = (await createSeekeableAudioResource(input.guildId || 'api-stream', urlResult.url, streamStartPositionMs, undefined, streamProcessorRuntime, input.filters, {
+            const resource = (await createSeekeableAudioResource('api-stream', urlResult.url, streamStartPositionMs, undefined, streamProcessorRuntime, input.filters, {
                 streamInfo: urlResult,
                 loudnessNormalizer: runtime.options.playback.audio?.loudnessNormalizer
             }, input.volume / 100, null, true));
@@ -1128,7 +1047,7 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
             fetchedStream = acceptFetchedStream(fetched);
             if (!fetchedStream)
                 return;
-            const resource = createAudioResource(input.guildId || 'api-stream', fetchedStream, fetched.type ??
+            const resource = createAudioResource('api-stream', fetchedStream, fetched.type ??
                 (typeof urlResult.format === 'string' ? urlResult.format : 'unknown'), streamProcessorRuntime, input.filters, input.volume / 100, null, true, runtime.options.playback.audio?.loudnessNormalizer);
             pcmStream = resource.stream;
         }
@@ -1139,56 +1058,7 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
         if (!pcmStream) {
             throw new Error('The audio processor did not return a PCM stream.');
         }
-        pcmStream.on('error', (error) => {
-            // A client closing its response is a normal cancellation path. Do not
-            // report the resulting premature-close as a playback/source failure.
-            if (clientClosed || error.code === 'ERR_STREAM_PREMATURE_CLOSE') {
-                return;
-            }
-            logger('error', 'LoadStream', `Pipeline component error: ${error.message} (${error.code})`);
-        });
-        streamResponse.writeHead(isRangeRequest ? 206 : 200, effectiveHeaders);
-        if (isRangeRequest) {
-            const outputStreams = [];
-            if (rangeHeaderBytesToSend?.length) {
-                outputStreams.push(Readable.from([rangeHeaderBytesToSend]));
-            }
-            if (pcmBytesToSend > 0) {
-                outputStreams.push(createPcmRangeStream(pcmStream, pcmSkipBytes, pcmBytesToSend));
-            }
-            else {
-                destroyStream(pcmStream);
-            }
-            const responseBody = Readable.from((async function* () {
-                for (const output of outputStreams) {
-                    for await (const chunk of output) {
-                        yield chunk;
-                    }
-                }
-            })(), { objectMode: false, highWaterMark: 19200 });
-            pipeline(responseBody, streamResponse, (error) => {
-                if (error && error.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
-                    logger('error', 'LoadStream', `Range output failed for ${decodedTrack.info.title}: ${error.message}`);
-                }
-                cleanup();
-            });
-        }
-        else {
-            const output = isWav
-                ? Readable.from((async function* () {
-                    yield createWavHeader(isLiveStream ? null : totalPcmBytes);
-                    for await (const chunk of pcmStream) {
-                        yield Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-                    }
-                })(), { objectMode: false, highWaterMark: 19200 })
-                : pcmStream;
-            pipeline(output, streamResponse, (error) => {
-                if (error && error.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
-                    logger('error', 'LoadStream', `Pipeline output failed for ${decodedTrack.info.title}: ${error.message}`);
-                }
-                cleanup();
-            });
-        }
+        writePcmResponse(pcmStream);
     }
     catch (error) {
         cleanup();

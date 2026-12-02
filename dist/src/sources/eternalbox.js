@@ -1,6 +1,4 @@
 import { PassThrough } from 'node:stream';
-import symphonia from '@toddynnn/symphonia-decoder';
-import { createAdtsHeader, getMp4AacConfig } from '../playback/processing/streamProcessor.js';
 import { encodeTrack, http1makeRequest, logger } from '../utils.js';
 /**
  * Eternalbox source implementation.
@@ -717,7 +715,7 @@ export default class EternalboxSource {
         const audioBuffer = await this._fetchAudioBufferWithLimit(id, headers);
         if (!audioBuffer)
             return null;
-        const parsed = this._parseMp4ToAdtsFrames(audioBuffer);
+        const parsed = await this._parseMp4ToAdtsFrames(audioBuffer);
         if (!parsed?.frames?.length)
             return null;
         const beatFrames = this._buildBeatFrameMap(analysis.beats, parsed.frameStarts, parsed.frameEnds);
@@ -783,7 +781,11 @@ export default class EternalboxSource {
      * Parses an MP4 buffer into individual ADTS-wrapped AAC frames.
      * @internal
      */
-    _parseMp4ToAdtsFrames(buffer) {
+    async _parseMp4ToAdtsFrames(buffer) {
+        const [{ createAdtsHeader, getMp4AacConfig }, { default: symphonia }] = await Promise.all([
+            import('../playback/processing/streamProcessor.js'),
+            import('@toddynnn/symphonia-decoder')
+        ]);
         const track = symphonia.demuxMp4Aac(buffer);
         const { profile, samplingIndex, channelCount } = getMp4AacConfig(track.config, track.sampleRate, track.channels);
         const frames = [];

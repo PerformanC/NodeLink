@@ -229,6 +229,7 @@ export default class ConfigValidationManager {
             playback: {
                 type: 'object',
                 props: {
+                    disablePlayers: { type: 'boolean', default: false },
                     maxPlaylistLength: {
                         type: 'number',
                         integer: true,

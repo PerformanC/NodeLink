@@ -1399,6 +1399,8 @@ export interface NodelinkConfig {
     fetchChannelInfo: boolean
   }
   playback: {
+    /** Disable player processing in single-process and cluster modes. */
+    disablePlayers?: boolean
     maxPlaylistLength: number
     playerUpdateInterval: number
     statsUpdateInterval: number

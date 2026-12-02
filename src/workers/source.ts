@@ -1,3 +1,4 @@
+import { createPcmResponse } from '../playback/pcmRange.ts'
 import fs from 'node:fs'
 import fsPromises from 'node:fs/promises'
 import inspector from 'node:inspector'
@@ -19,10 +20,6 @@ import { getUnsupportedProfilerAction } from '../bootstrap/runtime.ts'
 import type PluginManager from '../managers/pluginManager.ts'
 import type { PluginManagerContext } from '../managers/pluginManager.ts'
 import { migrateConfig } from '../modules/config/configMigration.ts'
-import {
-  createDecodedPCMStream,
-  createDemuxedStream
-} from '../playback/processing/streamProcessor.ts'
 import { StreamTransportClient } from '../playback/streamTransport.ts'
 
 import type {
@@ -784,14 +781,12 @@ if (isMainThread) {
    * @internal
    */
   const [
-    { createPCMStream, createSeekeableAudioResource },
     { default: SourceManager },
     { default: CredentialManager },
     { default: TrackCacheManager },
     { default: RoutePlannerManager },
     { default: StatsManager }
   ] = await Promise.all([
-    import('../playback/processing/streamProcessor.ts'),
     import('../managers/sourceManager.ts'),
     import('../managers/credentialManager.ts'),
     import('../managers/trackCacheManager.ts'),
@@ -1456,31 +1451,114 @@ if (isMainThread) {
     }
   }
 
-  /**
-   * Handles track stream loading and PCM conversion
-   *
-   * Resolves track URL, fetches the stream, converts to PCM audio,
-   * and streams chunks back to the parent thread.
-   *
-   * @param id - Stream identifier
-   * @param socketPath - Unix socket path for streaming
-   * @param payload - Load stream task payload
-   * @internal
-   */
+  const openLoadStream = async (
+    id: string,
+    payload: LoadStreamPayload
+  ): Promise<PCMStream> => {
+    const trackInfo = payload.decodedTrackInfo
+    if (!trackInfo) {
+      throw new Error('Invalid encoded track')
+    }
+
+    const urlResult =
+      payload.resolvedTrackUrl ??
+      (await nodelink.sources?.getTrackUrl(trackInfo, payload.itag))
+    if (!urlResult || urlResult.exception) {
+      throw new Error(
+        urlResult?.exception?.message || 'Failed to get track URL'
+      )
+    }
+
+    const sourceName =
+      urlResult.newTrack?.info?.sourceName || trackInfo.sourceName
+    const isHls = urlResult.protocol === 'hls'
+    const isSabr = urlResult.protocol === 'sabr'
+    const isLocal = sourceName === 'local'
+
+    if (
+      !payload.passthrough &&
+      urlResult.url &&
+      !isHls &&
+      !isLocal &&
+      !isSabr &&
+      sourceName !== 'deezer'
+    ) {
+      const { createSeekeableAudioResource } = await import(
+        '../playback/processing/streamProcessor.ts'
+      )
+      const resource = await createSeekeableAudioResource(
+        id,
+        urlResult.url,
+        payload.position || 0,
+        undefined,
+        nodelink as unknown as NodeLink,
+        payload.filters || {},
+        {
+          streamInfo: urlResult,
+          loudnessNormalizer:
+            nodelink.options.playback?.audio?.loudnessNormalizer ?? false
+        },
+        (payload.volume ?? 100) / 100,
+        null,
+        true
+      )
+
+      if ('exception' in resource) {
+        throw new Error(resource.exception.message)
+      }
+
+      return resource.stream as unknown as PCMStream
+    }
+    const additionalData = {
+      ...(urlResult.additionalData || {}),
+      startTime: payload.position || 0,
+      position: payload.position || 0
+    }
+
+    const fetched =
+      (await nodelink.sources?.getTrackStream(
+        urlResult.newTrack?.info || trackInfo,
+        urlResult.url as string,
+        urlResult.protocol as string,
+        additionalData
+      )) || null
+
+    if (!fetched || fetched.exception || !fetched.stream) {
+      throw new Error(fetched?.exception?.message || 'Failed to load stream')
+    }
+
+    if (payload.passthrough) return fetched.stream
+    try {
+      const { createPCMStream } = await import(
+        '../playback/processing/streamProcessor.ts'
+      )
+      const pcmStream = createPCMStream(
+        id,
+        fetched.stream,
+        fetched.type || (urlResult.format as string) || 'unknown',
+        nodelink as unknown as NodeLink,
+        (payload.volume ?? 100) / 100,
+        payload.filters || {},
+        nodelink.options.playback?.audio?.loudnessNormalizer ?? false
+      ) as unknown as PCMStream
+      pcmStream.once('close', () => fetched.stream?.destroy())
+      return pcmStream
+    } catch (error) {
+      fetched.stream.destroy()
+      throw error
+    }
+  }
+
   const handleLoadStream = async (
     id: string,
     socketPath: string,
     payload: LoadStreamPayload
   ): Promise<void> => {
-    let fetched: Awaited<
-      ReturnType<typeof nodelink.sources.getTrackStream>
-    > | null = null
     let pcmStream: PCMStream | null = null
     let finished = false
 
     const cleanup = (): void => {
       if (pcmStream && !pcmStream.destroyed) pcmStream.destroy()
-      if (fetched?.stream && !fetched.stream.destroyed) fetched.stream.destroy()
     }
 
     const finish = (err?: Error | string | null): void => {
@@ -1496,86 +1574,16 @@ if (isMainThread) {
     }
 
     try {
-      const trackInfo = payload?.decodedTrackInfo
-      if (!trackInfo) {
-        throw new Error('Invalid encoded track')
-      }
-
-      const urlResult = await nodelink.sources?.getTrackUrl(
-        trackInfo,
-        payload?.itag
-      )
-      if (!urlResult || urlResult.exception) {
-        throw new Error(
-          urlResult?.exception?.message || 'Failed to get track URL'
+      pcmStream = await openLoadStream(id, payload)
+      if (payload.representation) {
+        const { header, skip, length } = payload.representation
+        pcmStream = createPcmResponse(
+          pcmStream,
+          header ? Buffer.from(header, 'base64') : undefined,
+          skip,
+          length
         )
       }
-
-      const sourceName =
-        urlResult.newTrack?.info?.sourceName || trackInfo.sourceName
-      const isHls = urlResult.protocol === 'hls'
-      const isSabr = urlResult.protocol === 'sabr'
-      const isLocal = sourceName === 'local'
-
-      if (!payload?.passthrough && urlResult.url && !isHls && !isLocal && !isSabr) {
-        const resource = await createSeekeableAudioResource(
-          id,
-          urlResult.url,
-          payload?.position || 0,
-          undefined,
-          nodelink as unknown as NodeLink,
-          {},
-          {
-            streamInfo: urlResult,
-            loudnessNormalizer:
-              nodelink.options.playback?.audio?.loudnessNormalizer ?? false
-          },
-          (payload?.volume ?? 100) / 100,
-          null,
-          true
-        )
-
-        if ('exception' in resource) {
-          throw new Error(resource.exception.message)
-        }
-
-        pcmStream = resource.stream as unknown as PCMStream
-      } else {
-        const additionalData = {
-          ...(urlResult.additionalData || {}),
-          startTime: payload?.position || 0,
-          position: payload?.position || 0
-        }
-
-        fetched =
-          (await nodelink.sources?.getTrackStream(
-            urlResult.newTrack?.info || trackInfo,
-            urlResult.url as string,
-            urlResult.protocol as string,
-            additionalData
-          )) || null
-
-        if (!fetched || fetched.exception || !fetched.stream) {
-          throw new Error(
-            fetched?.exception?.message || 'Failed to load stream'
-          )
-        }
-
-        if (payload?.passthrough) {
-          pcmStream = fetched.stream as unknown as PCMStream
-        } else {
-          pcmStream = createPCMStream(
-            id,
-            fetched.stream,
-            fetched.type || (urlResult.format as string) || 'unknown',
-            nodelink as unknown as NodeLink,
-            (payload?.volume ?? 100) / 100,
-            payload?.filters || {},
-            nodelink.options.playback?.audio?.loudnessNormalizer ?? false
-          ) as unknown as PCMStream
-        }
-      }
-
       pcmStream.on('data', (chunk: Buffer) => {
         if (!finished) sendStreamChunkFromWorker(id, socketPath, chunk)
       })
@@ -1675,6 +1683,9 @@ if (isMainThread) {
             (payload as Record<string, unknown>) || {}
           )
           break
+        case 'getSources':
+          result = nodelink.sources?.getEnabledSourceNames() ?? []
+          break
         case 'sourceHealthProbe':
           await nodelink.sources?.runHealthProbe(
             (payload as { sourceName: string }).sourceName
@@ -1682,11 +1693,18 @@ if (isMainThread) {
           result = true
           break
         case 'getTrackUrl': {
-          const { track, itag, isRecovering, isUpscaling } = payload as {
+          const {
+            track,
+            itag,
+            isRecovering,
+            isUpscaling,
+            includeStreamCapabilities
+          } = payload as {
             track: TrackInfo
             itag?: number
             isRecovering?: boolean
             isUpscaling?: boolean
+            includeStreamCapabilities?: boolean
           }
           const start = performance.now()
           utils.logger(
@@ -1710,6 +1728,13 @@ if (isMainThread) {
             ? (result as TrackUrlResult | undefined)
             : undefined
 
+          if (includeStreamCapabilities && urlRes) {
+            result = {
+              ...urlRes,
+              streamCapabilities: nodelink.sources?.getSource(track.sourceName)
+                ?.streamCapabilities
+            }
+          }
           if (isError) {
             const errResult = result as { exception?: { message?: string } }
             utils.logger(
@@ -1732,6 +1757,7 @@ if (isMainThread) {
           }
           break
         }
+        case 'startLoadStreamTransport':
         case 'startStreamTransport': {
           const {
             track,
@@ -1761,44 +1787,61 @@ if (isMainThread) {
           const tokenBuf = Buffer.from(securityTokenBytes)
           securityTokenBytes.fill(0)
 
-          const fetched = await nodelink.sources?.getTrackStream(
-            track,
-            url,
-            protocol,
-            {
-              ...(additionalData || {}),
-              __fromSourceWorkerTransport: true
-            }
-          )
-
-          if (
-            !fetched ||
-            ('exception' in fetched && fetched.exception) ||
-            !('stream' in fetched) ||
-            !fetched.stream
-          ) {
-            tokenBuf.fill(0)
-            const errMsg =
-              fetched && 'exception' in fetched && fetched.exception
-                ? fetched.exception.message
-                : 'Failed to open source stream in Source Worker'
-            throw new Error(errMsg)
-          }
-
-          let producedStream = fetched.stream
-          let producedType = fetched.type || 'audio/mpeg'
-          if (outputMode === 'pcm') {
-            producedStream = createDecodedPCMStream(
-              fetched.stream,
-              producedType,
-              nodelink as unknown as NodeLink,
-              url
+          let producedStream: PCMStream
+          let producedType: string
+          let title: string | undefined
+          if (task === 'startLoadStreamTransport') {
+            const request = payload as LoadStreamPayload
+            title = request.decodedTrackInfo?.title
+            producedStream = await openLoadStream(id, request)
+            producedType = request.passthrough ? 'raw' : 'pcm'
+          } else {
+            title = track.title
+            const fetched = await nodelink.sources?.getTrackStream(
+              track,
+              url,
+              protocol,
+              {
+                ...(additionalData || {}),
+                __fromSourceWorkerTransport: true
+              }
             )
-            producedType = 'pcm'
-          } else if (outputMode === 'demuxed') {
-            const demuxed = createDemuxedStream(fetched.stream, producedType)
-            producedStream = demuxed.stream
-            producedType = demuxed.type
+
+            if (
+              !fetched ||
+              ('exception' in fetched && fetched.exception) ||
+              !('stream' in fetched) ||
+              !fetched.stream
+            ) {
+              tokenBuf.fill(0)
+              const errMsg =
+                fetched && 'exception' in fetched && fetched.exception
+                  ? fetched.exception.message
+                  : 'Failed to open source stream in Source Worker'
+              throw new Error(errMsg)
+            }
+
+            producedStream = fetched.stream
+            producedType = fetched.type || 'audio/mpeg'
+            if (outputMode === 'pcm') {
+              const { createDecodedPCMStream } = await import(
+                '../playback/processing/streamProcessor.ts'
+              )
+              producedStream = createDecodedPCMStream(
+                fetched.stream,
+                producedType,
+                nodelink as unknown as NodeLink,
+                url
+              )
+              producedType = 'pcm'
+            } else if (outputMode === 'demuxed') {
+              const { createDemuxedStream } = await import(
+                '../playback/processing/streamProcessor.ts'
+              )
+              const demuxed = createDemuxedStream(fetched.stream, producedType)
+              producedStream = demuxed.stream
+              producedType = demuxed.type
+            }
           }
 
           const streamIdHex = idBuf.toString('hex')
@@ -1807,16 +1850,24 @@ if (isMainThread) {
           utils.logger(
             'info',
             'SourceWorker',
-            `[Thread ${workerData.threadId}] Producing '${track.title}' (${outputMode || 'raw'}:${producedType}) via ${transportKind} [streamId=${streamIdHex}]`
+            `[Thread ${workerData.threadId}] Producing '${title}' (${outputMode || 'raw'}:${producedType}) via ${transportKind} [streamId=${streamIdHex}]`
           )
-          const client = new StreamTransportClient({
-            socketPath: transportSocketPath,
-            streamIdBytes: idBuf,
-            securityTokenBytes: tokenBuf,
-            sourceStream: producedStream,
-            maxRecordPayloadBytes,
-            artificialDelayMs
-          })
+          let client: StreamTransportClient
+          try {
+            client = new StreamTransportClient({
+              socketPath: transportSocketPath,
+              streamIdBytes: idBuf,
+              securityTokenBytes: tokenBuf,
+              sourceStream: producedStream,
+              maxRecordPayloadBytes,
+              artificialDelayMs
+            })
+          } catch (error) {
+            producedStream.destroy()
+            throw error
+          } finally {
+            tokenBuf.fill(0)
+          }
           activeTransports.set(streamIdHex, client)
           void client
             .run()
@@ -1844,6 +1895,7 @@ if (isMainThread) {
       }
       if (
         task === 'getTrackUrl' ||
+        task === 'startLoadStreamTransport' ||
         task === 'startStreamTransport' ||
         task === 'cancelStreamTransport'
       ) {

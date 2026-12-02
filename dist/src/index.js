@@ -78,7 +78,8 @@ class NodelinkServer extends EventEmitter {
         this.pluginManager = new PluginManager(this);
         this.voiceRouter = new VoiceRouter();
         this.voiceRelay = createVoiceRelay({
-            enabled: Boolean(options.playback.voiceReceive?.enabled),
+            enabled: !options.playback.disablePlayers &&
+                Boolean(options.playback.voiceReceive?.enabled),
             format: options.playback.voiceReceive?.format || 'pcm',
             sendFrame: (frame) => this.voiceRouter.handleFrame(frame),
             logger
@@ -121,7 +122,7 @@ class NodelinkServer extends EventEmitter {
         this.credentialManager?.destroy();
         await this.trackCacheManager?.forceSave();
         this.trackCacheManager?.destroy();
-        this.sourceWorkerManager?.destroy();
+        await this.sourceWorkerManager?.destroy();
         this.workerManager?.destroy();
         this.connectionManager?.destroy();
         this.routePlanner.dispose();
@@ -155,13 +156,15 @@ class NodelinkServer extends EventEmitter {
         await validateRuntime(credentialManager);
         memoryTrace('start:enter');
         new ConfigValidationManager(this.options).validate();
-        if (!isClusterPrimary) {
+        const shouldStartSpecializedWorker = Boolean(isClusterPrimary && this.options.cluster?.specializedSourceWorker?.enabled);
+        const localSourceRuntime = !isClusterPrimary ||
+            (this.options.playback.disablePlayers && !shouldStartSpecializedWorker);
+        if (localSourceRuntime) {
             await trackCacheManager.load();
             memoryTrace('start:after-trackcache-load');
         }
         await this.statsManager.initialize();
         await this.pluginManager.load('master');
-        const shouldStartSpecializedWorker = Boolean(isClusterPrimary && this.options.cluster?.specializedSourceWorker?.enabled);
         if (shouldStartSpecializedWorker) {
             const SourceWorkerManagerClass = await getSourceWorkerManagerClass();
             const sourceWorkerManager = new SourceWorkerManagerClass(this);
@@ -172,7 +175,7 @@ class NodelinkServer extends EventEmitter {
         const ConnectionManagerClass = await getConnectionManagerClass();
         this.connectionManager = new ConnectionManagerClass(this);
         if (!shouldStartSpecializedWorker) {
-            if (!isClusterPrimary) {
+            if (localSourceRuntime) {
                 await this.pluginManager.load('worker');
             }
             const [SourcesManagerClass, LyricsManagerClass, MeaningManagerClass] = await Promise.all([
@@ -210,7 +213,8 @@ class NodelinkServer extends EventEmitter {
     }
     _startMonitors(options) {
         startServerMonitor(this, Boolean(options.isClusterPrimary));
-        if (!options.isClusterPrimary || cluster.isPrimary) {
+        if (!this.options.playback.disablePlayers &&
+            (!options.isClusterPrimary || cluster.isPrimary)) {
             startHeartbeat(this);
         }
     }
@@ -309,7 +313,9 @@ class NodelinkServer extends EventEmitter {
         this.voiceRouter.registerSocket(guildId, socket);
     }
     async getSourcesFromWorker() {
-        return this.workerManager ? this.workerManager.getSources() : [];
+        if (this.workerManager)
+            return this.workerManager.getSources();
+        return this.sourceWorkerManager?.execute('getSources', {}) ?? [];
     }
 }
 setupProcessGuards();
@@ -329,12 +335,16 @@ async function startNodeLink({ config, clusterEnabled }) {
     if (clusterEnabled && config.sources?.youtube?.getOAuthToken) {
         await handleYouTubeOAuthCLI(config, getCredentialManagerClass);
     }
-    const PlayerManagerClass = await getPlayerManagerClass();
+    const PlayerManagerClass = config.playback.disablePlayers
+        ? null
+        : await getPlayerManagerClass();
     const isPrimary = Boolean(clusterEnabled && cluster.isPrimary);
     const nserver = new NodelinkServer(config, PlayerManagerClass);
     if (isPrimary) {
-        const WorkerManagerClass = await getWorkerManagerClass();
-        nserver.workerManager = new WorkerManagerClass(config);
+        if (!config.playback.disablePlayers) {
+            const WorkerManagerClass = await getWorkerManagerClass();
+            nserver.workerManager = new WorkerManagerClass(config);
+        }
         await nserver.start({ isClusterPrimary: true });
     }
     else {

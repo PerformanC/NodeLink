@@ -263,6 +263,14 @@ export function createBunServer(context, getRequestHandler) {
                         }
                     });
                 }
+                if (context.options.playback.disablePlayers &&
+                    (isMainWs || voiceMatch)) {
+                    return new Response('Discord players are disabled on this server.', {
+                        status: 404,
+                        statusText: 'Not Found',
+                        headers: { 'Nodelink-Api-Version': '4', IamNodelink: 'true' }
+                    });
+                }
                 if (!clientName) {
                     logger('warn', 'Server', `Missing client-name from ${clientAddress}`);
                     return new Response('Invalid or missing Client-Name header.', {

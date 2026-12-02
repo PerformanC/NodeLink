@@ -309,6 +309,7 @@ export const config = {
         fetchChannelInfo: false
     },
     playback: {
+        disablePlayers: false,
         maxPlaylistLength: 100,
         playerUpdateInterval: 2000,
         statsUpdateInterval: 30000,

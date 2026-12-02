@@ -18,7 +18,9 @@ import type {
   SourceManager as SourceManagerBase,
   TrackCacheManager as TrackCacheManagerLike,
   TrackInfo,
-  TrackStreamResult
+  TrackStreamResult,
+  SourceStreamCapabilities,
+  TrackUrlResult
 } from '../sources/source.types.ts'
 
 /**
@@ -204,6 +206,8 @@ export interface RestorePlayerPayload {
  * Payload used to play or fetch streams.
  */
 export interface LoadStreamPayload {
+  representation?: { header?: string; skip: number; length?: number }
+  resolvedTrackUrl?: TrackUrlResult & { streamCapabilities?: SourceStreamCapabilities }
   decodedTrackInfo?: TrackInfo
   guildId?: string
   streamId?: string

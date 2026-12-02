@@ -3,7 +3,6 @@ import { channel } from 'node:diagnostics_channel'
 import { PassThrough, Readable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import HLSHandler from '../../playback/hls/HLSHandler.ts'
-import { openMp4HttpAudio } from '../../playback/processing/streamProcessor.ts'
 import type { SabrStreamConfig } from '../../typings/sources/sabr.types.ts'
 import type {
   PlaylistData,
@@ -3343,6 +3342,9 @@ export default class YouTubeSource implements SourceVariantHandler {
           | HttpProxyConfig
           | undefined
         const seekMs = additionalData.startTime ?? 0
+        const { openMp4HttpAudio } = await import(
+          '../../playback/processing/streamProcessor.ts'
+        )
         const audio = await openMp4HttpAudio(
           url,
           proxy,

@@ -83,6 +83,15 @@ function startServerMonitor(server, isClusterPrimary = false) {
     const state = _getMonitorState(server);
     if (state.statsBroadcastTimer || state.playerUpdateTimer)
         return;
+    if (server.options.playback.disablePlayers) {
+        if (server.options.api?.metrics?.enabled) {
+            state.statsBroadcastTimer = setInterval(() => {
+                server.statsManager.updateStatsMetrics(getStats(server));
+            }, 5000);
+            state.statsBroadcastTimer.unref?.();
+        }
+        return;
+    }
     if (server.sourceHealthManager) {
         server.sourceHealthManager.on('statusChange', (payload) => {
             const serialized = JSON.stringify(payload);

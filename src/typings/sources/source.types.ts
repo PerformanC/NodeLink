@@ -248,9 +248,11 @@ export type TaskType =
   | 'loadLiveChat'
   | 'cancelLiveChat'
   | 'sourceHealthProbe'
+  | 'getSources'
   | 'analyzePcm'
   | 'profilerCommand'
   | 'getTrackUrl'
+  | 'startLoadStreamTransport'
   | 'startStreamTransport'
   | 'cancelStreamTransport'
 

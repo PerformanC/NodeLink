@@ -448,6 +448,22 @@ async function requestHandler(
     }
   }
 
+  if (
+    nodelink.options.playback.disablePlayers &&
+    parsedUrl.pathname.startsWith(`/${PATH_VERSION}/sessions/`)
+  ) {
+    sendErrorResponse(
+      req,
+      res,
+      404,
+      'Not Found',
+      'Discord players are disabled on this server.',
+      parsedUrl.pathname,
+      trace
+    )
+    return
+  }
+
   const MAX_BODY_SIZE = nodelink.options.server?.maxBodySize ?? 1024 * 1024
 
   let body = ''

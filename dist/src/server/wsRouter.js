@@ -177,6 +177,13 @@ function _handleGatewayUpgrade(context, request, socket, head, pathname, clientA
         reject(401, 'Unauthorized', 'Invalid password provided.');
         return;
     }
+    const voiceMatch = pathname.match(VOICE_PATH_RE);
+    const isMainWs = pathname === '/v4/websocket';
+    if (context.options.playback.disablePlayers &&
+        (isMainWs || voiceMatch)) {
+        reject(404, 'Not Found', 'Discord players are disabled on this server.');
+        return;
+    }
     const clientName = _getHeader(request.headers, 'client-name');
     const clientInfo = parseClient(clientName);
     if (!clientInfo) {
@@ -188,9 +195,8 @@ function _handleGatewayUpgrade(context, request, socket, head, pathname, clientA
         logger('warn', 'Server', `Session-ID ${sessionId} from ${clientAddress} does not exist or expired. Creating new session.`);
         sessionId = undefined;
     }
-    const voiceMatch = pathname.match(VOICE_PATH_RE);
     const liveMatch = pathname.match(LIVE_PATH_RE);
-    const isGateway = pathname === '/v4/websocket' || Boolean(voiceMatch) || Boolean(liveMatch);
+    const isGateway = isMainWs || Boolean(voiceMatch) || Boolean(liveMatch);
     if (!isGateway) {
         reject(404, 'Not Found', 'Invalid path for WebSocket upgrade.');
         return;

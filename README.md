@@ -243,6 +243,20 @@ The primary and playback workers communicate through local IPC sockets. Source-r
 
 One important detail: restarting a worker is not the same as seamlessly recovering playback. The voice connection, decoder state and playback buffers live with the worker that owns the player. If that worker exits, audio in progress does not continue transparently; the client needs to reconnect voice and issue playback state again.
 
+### Running a web download server
+
+Set `playback.disablePlayers: true` in `config.ts` and restart NodeLink to serve downloads with Discord player processing disabled. The default is `false`. The flag also works in single-process mode. Keep your Discord clients connected to a separate playback-enabled instance.
+
+| Work | Download server |
+|---|---|
+| Discord gateway sessions, guild players, groups, mixes, player subscriptions and incoming voice | Disabled. Session routes and Discord WebSocket upgrades return HTTP 404 after authentication. |
+| Discord voice connections, playback DSP and outgoing Opus packets | No Discord playback pipeline is started. |
+| Track resolution, metadata and HTTP downloads | Available. PCM and WAV downloads still require audio processing. |
+
+When `playback.disablePlayers` is `true`, `/v4/loadstream` defaults to `passthrough`. It delivers the source audio without transcoding. Use `format=passthrough` to request the same behavior on a playback-enabled instance. Explicit `format=raw` and `format=wav` requests still decode to PCM.
+
+Enable `api.enableLoadStreamEndpoint` to expose `/v4/loadstream`. Direct HTTP passthrough keeps upstream range handling. To distribute eligible PCM, WAV and source-managed passthrough downloads, enable `cluster.enabled`, `cluster.specializedSourceWorker.enabled` and `cluster.streamTransport.enabled`, then select a routing preset such as `full-offload`. Configure `cluster.specializedSourceWorker.count` above one to allow multiple source workers. The pool starts with one worker and grows under load. Each new download uses the least-loaded eligible worker. If startup fails, NodeLink can try another connected worker before sending audio. Once audio has been sent, loss of the stream ends that response so the client can retry.
+
 ### Following a track through NodeLink
 
 A track does not jump straight from a URL to Discord. NodeLink has to find the media, open the right kind of stream, extract its audio, turn it into a common processing format, and then prepare the output for a voice connection. Some sources take different routes through these stages, especially live streams and segmented media.

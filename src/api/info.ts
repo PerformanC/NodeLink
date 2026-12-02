@@ -103,6 +103,7 @@ interface InfoRouteRuntime extends ApiNodelinkServer {
    * Playback worker manager instance when cluster mode is enabled.
    */
   workerManager: object | null
+  sourceWorkerManager?: object | null
 
   /**
    * Source manager instance when running in single-process mode.
@@ -301,7 +302,7 @@ function getEnabledFilterNames(
 async function getSourceManagers(
   nodelink: InfoRouteRuntime
 ): Promise<string[]> {
-  if (nodelink.workerManager) {
+  if (nodelink.workerManager || nodelink.sourceWorkerManager) {
     return nodelink.getSourcesFromWorker()
   }
 

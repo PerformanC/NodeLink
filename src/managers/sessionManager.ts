@@ -26,7 +26,7 @@ export default class SessionManager {
   /**
    * The constructor class used to instantiate new PlayerManagers for each session.
    */
-  private readonly PlayerManagerClass: PlayerManagerConstructor
+  private readonly PlayerManagerClass: PlayerManagerConstructor | null
 
   /**
    * A map of currently active sessions, keyed by their unique sessionId.
@@ -43,15 +43,11 @@ export default class SessionManager {
    *
    * @param nodelink - The main NodeLink server instance.
    * @param PlayerManagerClass - The constructor for the PlayerManager.
-   * @throws Error if PlayerManagerClass is not provided.
    */
   constructor(
     nodelink: NodelinkServer,
-    PlayerManagerClass: PlayerManagerConstructor
+    PlayerManagerClass: PlayerManagerConstructor | null
   ) {
-    if (!PlayerManagerClass) {
-      throw new Error('SessionManager requires a PlayerManagerClass instance')
-    }
     this.nodelink = nodelink
     this.PlayerManagerClass = PlayerManagerClass
     this.activeSessions = new Map()
@@ -71,6 +67,9 @@ export default class SessionManager {
     socket: SessionSocket,
     clientInfo: ClientInfo
   ): string {
+    if (!this.PlayerManagerClass) {
+      throw new Error('Discord player sessions are disabled')
+    }
     const sessionId = generateRandomLetters(16)
     logger(
       'debug',

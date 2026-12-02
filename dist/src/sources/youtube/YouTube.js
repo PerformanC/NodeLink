@@ -3,7 +3,6 @@ import { channel } from 'node:diagnostics_channel';
 import { PassThrough, Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import HLSHandler from '../../playback/hls/HLSHandler.js';
-import { openMp4HttpAudio } from '../../playback/processing/streamProcessor.js';
 import { encodeTrack, getBestMatch, http1makeRequest, logger, makeRequest } from '../../utils.js';
 import CipherManager from './CipherManager.js';
 import { checkURLType, YOUTUBE_CONSTANTS, YOUTUBE_WEBM_ITAGS } from './common.js';
@@ -2510,6 +2509,7 @@ export default class YouTubeSource {
             if (additionalData?.itag === 18) {
                 const proxy = (additionalData.proxy || this.getProxy());
                 const seekMs = additionalData.startTime ?? 0;
+                const { openMp4HttpAudio } = await import('../../playback/processing/streamProcessor.js');
                 const audio = await openMp4HttpAudio(url, proxy, seekMs / 1000, additionalData.fixedUrl
                     ? undefined
                     : async () => {

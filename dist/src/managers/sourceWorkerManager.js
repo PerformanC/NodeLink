@@ -6,9 +6,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import v8 from 'node:v8';
+import { LoadStreamTransport } from './loadStreamTransport.js';
 import { logger } from '../utils.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+class SourceWorkerExitedError extends Error {
+}
 const hasSocketSend = (res) => !!res.send;
 const resolvePlaybackExecPath = () => {
     const distIndex = path.resolve(__dirname, '../index.js');
@@ -98,6 +101,8 @@ class SourceWorkerManager {
     pendingSocketFrames;
     workerActiveTransports;
     streamTransportOwners;
+    loadStreamTransport = new LoadStreamTransport();
+    downloadOwners = new Map();
     constructor(nodelink) {
         this.nodelink = nodelink;
         this.workers = [];
@@ -423,6 +428,19 @@ class SourceWorkerManager {
             if (index === -1)
                 return;
             this.workers.splice(index, 1);
+            const lost = new SourceWorkerExitedError(`Source worker ${worker.id} exited`);
+            for (const request of this.requests.values()) {
+                if (request.workerId === worker.id)
+                    request.fail?.(lost);
+            }
+            for (const notify of this.downloadOwners.get(worker.id) || [])
+                notify(lost);
+            this.downloadOwners.delete(worker.id);
+            for (const [streamId, owner] of this.streamTransportOwners) {
+                if (owner === worker.id)
+                    this.streamTransportOwners.delete(streamId);
+            }
+            this.workerActiveTransports.delete(worker.id);
             this.workerLoads.delete(worker.id);
             // Keep at least one source worker alive.
             if (this.workers.length === 0) {
@@ -494,6 +512,10 @@ class SourceWorkerManager {
         for (const load of this.workerLoads.values()) {
             total += load || 0;
         }
+        for (const load of this.workerActiveTransports.values())
+            total += load;
+        for (const streams of this.downloadOwners.values())
+            total += streams.size;
         return total;
     }
     _tryScaleUp(force = false) {
@@ -519,8 +541,9 @@ class SourceWorkerManager {
         logger('info', 'SourceCluster', `Scaling up source workers: ${this.workers.length}/${this.maxWorkers} (load=${totalLoad}, threshold=${threshold})`);
         return true;
     }
-    destroy() {
+    async destroy() {
         this.isDestroying = true;
+        const closingTransport = this.loadStreamTransport.close();
         if (this._onClusterExit) {
             try {
                 cluster.off('exit', this._onClusterExit);
@@ -577,11 +600,13 @@ class SourceWorkerManager {
             catch { }
         }
         this.workers = [];
+        await closingTransport;
     }
     _cleanupRequest(id, request) {
         if (!request || request.cleaned)
             return;
         request.cleaned = true;
+        request.detachAbort?.();
         if (request.timeout)
             clearTimeout(request.timeout);
         if (request.task === 'loadLiveChat') {
@@ -594,15 +619,7 @@ class SourceWorkerManager {
     }
     delegate(req, res, task, payload, options = {}) {
         const id = crypto.randomBytes(16).toString('hex');
-        let bestWorker = null;
-        let minLoad = Number.POSITIVE_INFINITY;
-        for (const worker of this.workers) {
-            const load = this.workerLoads.get(worker.id) || 0;
-            if (load < minLoad) {
-                minLoad = load;
-                bestWorker = worker;
-            }
-        }
+        const bestWorker = this.leastLoadedWorker();
         if (!bestWorker)
             return false;
         const request = {
@@ -631,7 +648,7 @@ class SourceWorkerManager {
             }
         }, 60000);
         this.requests.set(id, request);
-        this.workerLoads.set(bestWorker.id, minLoad + 1);
+        this.workerLoads.set(bestWorker.id, (this.workerLoads.get(bestWorker.id) || 0) + 1);
         this._tryScaleUp(false);
         res.on?.('close', () => {
             this._cleanupRequest(id, request);
@@ -704,7 +721,7 @@ class SourceWorkerManager {
                 options,
                 cleaned: false
             };
-            request.timeout = setTimeout(() => {
+            const fail = (error) => {
                 const activeRequest = this.requests.get(id);
                 if (!activeRequest)
                     return;
@@ -719,8 +736,20 @@ class SourceWorkerManager {
                     }
                 }
                 this._cleanupRequest(id, activeRequest);
-                reject(new Error(`Source worker task '${task}' timed out`));
-            }, timeoutMs);
+                reject(error);
+            };
+            const signal = options.signal;
+            request.fail = fail;
+            if (signal?.aborted) {
+                reject(signal.reason);
+                return;
+            }
+            if (signal) {
+                const onAbort = () => fail(signal.reason);
+                signal.addEventListener('abort', onAbort, { once: true });
+                request.detachAbort = () => signal.removeEventListener('abort', onAbort);
+            }
+            request.timeout = setTimeout(() => fail(new Error(`Source worker task '${task}' timed out`)), timeoutMs);
             this.requests.set(id, request);
             const currentLoad = this.workerLoads.get(worker.id) || 0;
             this.workerLoads.set(worker.id, currentLoad + 1);
@@ -731,9 +760,46 @@ class SourceWorkerManager {
     get hasAvailableWorkers() {
         return this.workers.some((worker) => worker?.isConnected?.());
     }
+    leastLoadedWorker(candidates = this.workers) {
+        let best = null;
+        let minimum = Infinity;
+        for (const worker of candidates) {
+            if (!worker.isConnected())
+                continue;
+            const load = (this.workerLoads.get(worker.id) || 0) +
+                (this.workerActiveTransports.get(worker.id) || 0) +
+                (this.downloadOwners.get(worker.id)?.size || 0);
+            if (load < minimum) {
+                best = worker;
+                minimum = load;
+            }
+        }
+        return best;
+    }
+    openLoadStream(payload, signal) {
+        const candidates = [...this.workers];
+        return this.loadStreamTransport.open(payload, signal, this.nodelink.options.cluster?.streamTransport, async (credentials, onWorkerLost, attemptSignal) => {
+            const worker = this.leastLoadedWorker(candidates);
+            if (!worker || this.isDestroying || attemptSignal.aborted)
+                return false;
+            candidates.splice(candidates.indexOf(worker), 1);
+            const active = this.downloadOwners.get(worker.id) ||
+                new Set();
+            active.add(onWorkerLost);
+            this.downloadOwners.set(worker.id, active);
+            attemptSignal.addEventListener('abort', () => {
+                active.delete(onWorkerLost);
+                if (!active.size)
+                    this.downloadOwners.delete(worker.id);
+            }, { once: true });
+            await this._executeOnWorker(worker, 'startLoadStreamTransport', { ...payload, ...credentials }, { signal: attemptSignal });
+            return true;
+        });
+    }
     execute(task, payload, options = {}) {
         let bestWorker = null;
-        let minLoad = Number.POSITIVE_INFINITY;
+        if (task === 'getTrackUrl')
+            return this.resolveTrackUrlOnWorker(payload, options);
         const streamIdHex = payload &&
             typeof payload === 'object' &&
             'streamIdHex' in payload &&
@@ -757,16 +823,7 @@ class SourceWorkerManager {
             }
         }
         if (!bestWorker) {
-            for (const worker of this.workers) {
-                if (!worker?.isConnected?.())
-                    continue;
-                const load = (this.workerLoads.get(worker.id) || 0) +
-                    (this.workerActiveTransports.get(worker.id) || 0);
-                if (load < minLoad) {
-                    minLoad = load;
-                    bestWorker = worker;
-                }
-            }
+            bestWorker = this.leastLoadedWorker();
         }
         if (!bestWorker) {
             return Promise.reject(new Error('No available source workers'));
@@ -782,7 +839,7 @@ class SourceWorkerManager {
             this.streamTransportOwners.set(transportKey, bestWorker.id);
             this.workerActiveTransports.set(bestWorker.id, (this.workerActiveTransports.get(bestWorker.id) || 0) + 1);
         }
-        logger('debug', 'SourceCluster', `Dispatching task '${task}' to source worker ${bestWorker.id} (pid: ${bestWorker.process?.pid || 'unknown'}, current load: ${minLoad})`);
+        logger('debug', 'SourceCluster', `Dispatching task '${task}' to source worker ${bestWorker.id} (pid: ${bestWorker.process?.pid || 'unknown'})`);
         const promise = this._executeOnWorker(bestWorker, task, payload, options);
         if (transportKey) {
             const ownerWorkerId = bestWorker.id;
@@ -800,6 +857,25 @@ class SourceWorkerManager {
             });
         }
         return promise;
+    }
+    async resolveTrackUrlOnWorker(payload, options) {
+        const candidates = [...this.workers];
+        let lastError = new Error('No available source workers');
+        while (!this.isDestroying) {
+            const worker = this.leastLoadedWorker(candidates);
+            if (!worker)
+                break;
+            candidates.splice(candidates.indexOf(worker), 1);
+            try {
+                return (await this._executeOnWorker(worker, 'getTrackUrl', payload, options));
+            }
+            catch (error) {
+                if (!(error instanceof SourceWorkerExitedError))
+                    throw error;
+                lastError = error;
+            }
+        }
+        throw lastError;
     }
     async executeAll(task, payload, options = {}) {
         const targets = this.workers.filter((worker) => worker?.isConnected?.());
