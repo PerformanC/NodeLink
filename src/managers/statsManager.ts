@@ -6,6 +6,7 @@ import type {
   WorkerMetricsPayload
 } from '../typings/api/stats.types.ts'
 import type { NodelinkConfig } from '../typings/config/config.types.ts'
+import type SourceWorkerManager from './sourceWorkerManager.ts'
 import { logger } from '../utils.ts'
 
 import MetricsRegistry, {
@@ -15,6 +16,7 @@ import MetricsRegistry, {
 
 export type StatsManagerContext = {
   options: NodelinkConfig
+  sourceWorkerManager?: Pick<SourceWorkerManager, 'getRuntimeSnapshots'> | null
 }
 
 const MAX_ENDPOINT_ENTRIES = 500
@@ -106,6 +108,150 @@ export default class StatsManager {
     logger('info', 'StatsManager', 'Initialized.')
   }
 
+  private registerSourceRuntimeMetrics(registry: MetricsRegistry): void {
+    type WorkerSnapshot = ReturnType<
+      SourceWorkerManager['getRuntimeSnapshots']
+    >[number]
+    type Sample = readonly [Record<string, string>, number]
+    const expose = (
+      name: string,
+      help: string,
+      type: 'counter' | 'gauge',
+      samples: (entry: WorkerSnapshot, worker: string) => Sample[]
+    ) => {
+      registry.snapshot(
+        { name, help },
+        type,
+        () =>
+          this.nodelink.sourceWorkerManager
+            ?.getRuntimeSnapshots()
+            .flatMap((entry) => samples(entry, String(entry.workerId))) ?? []
+      )
+    }
+    expose(
+      'nodelink_source_runtime_memory_bytes',
+      'Source process memory by kind',
+      'gauge',
+      ({ snapshot }, worker) =>
+        Object.entries(snapshot.memory).map(([kind, bytes]) => [
+          { worker, kind },
+          bytes
+        ])
+    )
+    expose(
+      'nodelink_source_runtime_cpu_seconds_total',
+      'CPU time used by the source process',
+      'counter',
+      ({ snapshot }, worker) => [
+        [{ worker, mode: 'user' }, snapshot.cpuUserMs / 1000],
+        [{ worker, mode: 'system' }, snapshot.cpuSystemMs / 1000]
+      ]
+    )
+    expose(
+      'nodelink_source_runtime_event_loop_utilization',
+      'Source event loop utilization',
+      'gauge',
+      ({ snapshot }, worker) => [[{ worker }, snapshot.eventLoopUtilization]]
+    )
+    expose(
+      'nodelink_source_runtime_event_loop_delay_seconds',
+      'P99 source event loop delay in the last reporting window',
+      'gauge',
+      ({ snapshot }, worker) => [
+        [{ worker, quantile: '0.99' }, snapshot.eventLoopDelayP99Ms / 1000]
+      ]
+    )
+    expose(
+      'nodelink_source_runtime_operations',
+      'Active and queued source work',
+      'gauge',
+      ({ snapshot }, worker) => [
+        [{ worker, kind: 'active' }, snapshot.activeTasks],
+        [{ worker, kind: 'queued' }, snapshot.queuedTasks],
+        [{ worker, kind: 'stream' }, snapshot.streams],
+        [{ worker, kind: 'preparing' }, snapshot.lifecycle.preparing],
+        [{ worker, kind: 'pending_preparation' }, snapshot.lifecycle.pending]
+      ]
+    )
+    expose(
+      'nodelink_source_runtime_restarts_total',
+      'Source process restart count',
+      'counter',
+      ({ generation }, worker) => [[{ worker }, generation - 1]]
+    )
+    expose(
+      'nodelink_source_runtime_probes_skipped_total',
+      'Probes skipped by the source runtime',
+      'counter',
+      ({ snapshot }, worker) => [[{ worker }, snapshot.lifecycle.skippedProbes]]
+    )
+    expose(
+      'nodelink_source_lifecycle_state',
+      'Current lifecycle state of a configured source',
+      'gauge',
+      ({ snapshot }, worker) =>
+        snapshot.lifecycle.sources.map(({ name, state }) => [
+          { worker, source: name, state },
+          1
+        ])
+    )
+    expose(
+      'nodelink_source_lifecycle_events_total',
+      'Source setup and disposal events',
+      'counter',
+      ({ snapshot }, worker) =>
+        snapshot.lifecycle.sources.flatMap((source) => {
+          const labels = { worker, source: source.name }
+          return [
+            [{ ...labels, event: 'setup' }, source.setupCount],
+            [{ ...labels, event: 'setup_failure' }, source.setupFailures],
+            [{ ...labels, event: 'prewarm' }, source.prewarmCount],
+            [{ ...labels, event: 'disposal' }, source.disposalCount]
+          ]
+        })
+    )
+    expose(
+      'nodelink_source_preparation_duration_seconds',
+      'Most recent provider preparation duration',
+      'gauge',
+      ({ snapshot }, worker) =>
+        snapshot.lifecycle.sources.flatMap((source) => {
+          const labels = { worker, source: source.name }
+          return [
+            [{ ...labels, stage: 'setup' }, source.setupDurationMs / 1000],
+            [
+              { ...labels, stage: 'demand' },
+              source.lastDemandPreparationMs / 1000
+            ]
+          ]
+        })
+    )
+    expose(
+      'nodelink_source_task_duration_seconds',
+      'Source task queue and execution timings',
+      'gauge',
+      ({ snapshot }, worker) =>
+        Object.entries(snapshot.taskTimings).flatMap(([task, timing]) => [
+          [
+            { worker, task, stage: 'queue', statistic: 'mean' },
+            timing.queueMeanMs / 1000
+          ],
+          [
+            { worker, task, stage: 'queue', statistic: 'p99' },
+            timing.queueP99Ms / 1000
+          ],
+          [
+            { worker, task, stage: 'execution', statistic: 'mean' },
+            timing.executionMeanMs / 1000
+          ],
+          [
+            { worker, task, stage: 'execution', statistic: 'p99' },
+            timing.executionP99Ms / 1000
+          ]
+        ])
+    )
+  }
+
   /**
    * Initializes Prometheus metrics collectors.
    */
@@ -121,6 +267,7 @@ export default class StatsManager {
     const registry = new MetricsRegistry()
     this.promRegister = registry
     registry.collectRuntime()
+    this.registerSourceRuntimeMetrics(registry)
     const endpointCounter = (
       name: string,
       help: string,
@@ -837,8 +984,14 @@ export default class StatsManager {
       Number.isFinite(durationMs)
     ) {
       const sanitized = this._sanitizeEndpoint(endpoint)
+      const requests = this.stats.api.requests
+      const label =
+        !Object.hasOwn(requests, sanitized) &&
+        Object.keys(requests).length >= MAX_ENDPOINT_ENTRIES
+          ? 'others'
+          : sanitized
       this.promHttpRequestDuration.set(
-        { endpoint: sanitized, method, status_code: String(statusCode) },
+        { endpoint: label, method, status_code: String(statusCode) },
         durationMs
       )
     }
@@ -891,6 +1044,7 @@ export default class StatsManager {
   private _sanitizeEndpoint(endpoint: string): string {
     if (!endpoint || typeof endpoint !== 'string') return 'unknown'
     const sanitized = endpoint
+      .split(/[?#]/, 1)[0]!
       .replace(/\/sessions\/[A-Za-z0-9]+/g, '/sessions/:sessionId')
       .replace(/\/players\/[0-9]+/g, '/players/:guildId')
       .replace(/\/tracks\/[A-Za-z0-9_-]+/g, '/tracks/:identifier')

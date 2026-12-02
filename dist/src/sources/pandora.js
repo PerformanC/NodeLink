@@ -159,7 +159,9 @@ export default class PandoraSource {
             return true;
         if (this.setupPromise)
             return this.setupPromise;
-        this.setupPromise = this.performSetup();
+        this.setupPromise = this.performSetup().finally(() => {
+            this.setupPromise = null;
+        });
         return this.setupPromise;
     }
     /**
@@ -561,11 +563,23 @@ export default class PandoraSource {
             const rec = a;
             return rec?.type === 'AL' || rec?.pandoraId === id;
         });
-        const rawTotalNum = (typeof rawData?.totalTracks === 'number' && rawData.totalTracks >= 0 ? rawData.totalTracks : null) ??
-            (typeof rawData?.totalCount === 'number' && rawData.totalCount >= 0 ? rawData.totalCount : null) ??
-            (typeof rawData?.trackCount === 'number' && rawData.trackCount >= 0 ? rawData.trackCount : null) ??
-            (typeof albumAnnotation?.trackCount === 'number' && albumAnnotation.trackCount >= 0 ? albumAnnotation.trackCount : null) ??
-            (typeof albumAnnotation?.totalTracks === 'number' && albumAnnotation.totalTracks >= 0 ? albumAnnotation.totalTracks : null) ??
+        const rawTotalNum = (typeof rawData?.totalTracks === 'number' && rawData.totalTracks >= 0
+            ? rawData.totalTracks
+            : null) ??
+            (typeof rawData?.totalCount === 'number' && rawData.totalCount >= 0
+                ? rawData.totalCount
+                : null) ??
+            (typeof rawData?.trackCount === 'number' && rawData.trackCount >= 0
+                ? rawData.trackCount
+                : null) ??
+            (typeof albumAnnotation?.trackCount === 'number' &&
+                albumAnnotation.trackCount >= 0
+                ? albumAnnotation.trackCount
+                : null) ??
+            (typeof albumAnnotation?.totalTracks === 'number' &&
+                albumAnnotation.totalTracks >= 0
+                ? albumAnnotation.totalTracks
+                : null) ??
             null;
         let totalTracks = null;
         let isPartial = undefined;
@@ -710,10 +724,18 @@ export default class PandoraSource {
             .filter((item) => item !== undefined)
             .map((item) => this.buildTrack(item));
         const rawData = data;
-        const rawTotalNum = (typeof rawData?.totalTracks === 'number' && rawData.totalTracks >= 0 ? rawData.totalTracks : null) ??
-            (typeof rawData?.totalCount === 'number' && rawData.totalCount >= 0 ? rawData.totalCount : null) ??
-            (typeof rawData?.trackCount === 'number' && rawData.trackCount >= 0 ? rawData.trackCount : null) ??
-            (typeof rawData?.total === 'number' && rawData.total >= 0 ? rawData.total : null) ??
+        const rawTotalNum = (typeof rawData?.totalTracks === 'number' && rawData.totalTracks >= 0
+            ? rawData.totalTracks
+            : null) ??
+            (typeof rawData?.totalCount === 'number' && rawData.totalCount >= 0
+                ? rawData.totalCount
+                : null) ??
+            (typeof rawData?.trackCount === 'number' && rawData.trackCount >= 0
+                ? rawData.trackCount
+                : null) ??
+            (typeof rawData?.total === 'number' && rawData.total >= 0
+                ? rawData.total
+                : null) ??
             null;
         let totalTracks = null;
         let isPartial = undefined;

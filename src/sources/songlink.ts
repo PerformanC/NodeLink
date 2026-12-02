@@ -254,7 +254,6 @@ export default class SongLinkSource {
       }
 
       for (const { platform, link } of this._eligibleLinks(linksByPlatform)) {
-
         try {
           const result = await this.nodelink.sources.resolve(link)
           if (
@@ -552,7 +551,6 @@ export default class SongLinkSource {
         const linksByPlatform = this.asRecord(data?.linksByPlatform) || {}
 
         for (const { link } of this._eligibleLinks(linksByPlatform)) {
-
           try {
             const resolved = await this.nodelink.sources.resolve(link)
             if (
@@ -901,7 +899,10 @@ export default class SongLinkSource {
     const sourceConfig =
       this.nodelink.options.sources[sourceName as keyof SourcesRegistry]
     if (!sourceConfig?.enabled) return false
-    return !!this.nodelink.sources.getSource(sourceName)
+    return (
+      this.nodelink.sources.hasSource?.(sourceName) ??
+      Boolean(this.nodelink.sources.getSource(sourceName))
+    )
   }
 
   /**

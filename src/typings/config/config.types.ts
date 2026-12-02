@@ -1206,8 +1206,15 @@ export interface ClusterSection {
   specializedSourceWorker: {
     enabled: boolean
     count: number
-    microWorkers: number
-    tasksPerWorker: number
+    maxConcurrentTasks?: number
+    maxConcurrentStreams?: number
+    maxQueuedTasks?: number
+    eventLoopResolutionMs?: number
+    lifecycle?: import('../sources/source.types.ts').SourceLifecycleConfig
+    /** Legacy value. Source processes execute tasks directly. */
+    microWorkers?: number
+    /** Legacy alias for maxConcurrentTasks. */
+    tasksPerWorker?: number
     silentLogs: boolean
   }
 

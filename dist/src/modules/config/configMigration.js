@@ -118,6 +118,16 @@ export function migrateConfig(oldConfig) {
     const cluster = newConfig.cluster;
     const network = newConfig.network;
     const clusterTimeouts = cluster?.timeouts;
+    const sourceWorker = cluster?.specializedSourceWorker;
+    if (isRecord(sourceWorker)) {
+        // Preserve the old task limit before default values are merged.
+        if (sourceWorker.maxConcurrentTasks === undefined &&
+            typeof sourceWorker.tasksPerWorker === 'number') {
+            sourceWorker.maxConcurrentTasks = sourceWorker.tasksPerWorker;
+        }
+        delete sourceWorker.tasksPerWorker;
+        delete sourceWorker.microWorkers;
+    }
     const connection = getDeepValue(newConfig, 'connection');
     if (connection &&
         getDeepValue(newConfig, 'network.connection') === undefined) {

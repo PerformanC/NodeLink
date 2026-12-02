@@ -11,13 +11,20 @@ function getSharedDatabase(dbPath) {
     if (!sharedDatabase) {
         const resolvedPath = path.resolve(process.cwd(), dbPath);
         fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
-        sharedDatabase = new DatabaseSync(resolvedPath);
-        sharedDatabase.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = NORMAL;
-      PRAGMA busy_timeout = 5000;
-      PRAGMA temp_store = MEMORY;
-    `);
+        const database = new DatabaseSync(resolvedPath);
+        try {
+            database.exec(`
+        PRAGMA busy_timeout = 5000;
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+        PRAGMA temp_store = MEMORY;
+      `);
+            sharedDatabase = database;
+        }
+        catch (error) {
+            database.close();
+            throw error;
+        }
     }
     return sharedDatabase;
 }
@@ -53,6 +60,8 @@ export default class BaseCacheManager {
     stmtClear = null;
     stmtRecent = null;
     stmtCount = null;
+    stmtDataVersion = null;
+    observedDataVersion;
     constructor(options) {
         this.cacheName = options.name;
         this.tableName = `${options.name.toLowerCase().replace(/[^a-z0-9_]/g, '_')}_cache`;
@@ -91,14 +100,22 @@ export default class BaseCacheManager {
         );
         CREATE INDEX IF NOT EXISTS idx_${this.tableName}_expires ON ${this.tableName}(expires_at);
         CREATE INDEX IF NOT EXISTS idx_${this.tableName}_updated ON ${this.tableName}(updated_at);
+        CREATE TABLE IF NOT EXISTS cache_legacy_migrations (
+          migration_key TEXT PRIMARY KEY
+        );
       `);
             this.stmtGet = this.db.prepare(`SELECT value, created_at, updated_at, expires_at FROM ${this.tableName} WHERE key = ?`);
-            this.stmtSet = this.db.prepare(`INSERT OR REPLACE INTO ${this.tableName} (key, value, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?)`);
+            this.stmtSet = this.db.prepare(`INSERT INTO ${this.tableName} (key, value, created_at, updated_at, expires_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value,
+           updated_at = excluded.updated_at, expires_at = excluded.expires_at
+         RETURNING created_at`);
             this.stmtDelete = this.db.prepare(`DELETE FROM ${this.tableName} WHERE key = ?`);
             this.stmtPurgeExpired = this.db.prepare(`DELETE FROM ${this.tableName} WHERE expires_at IS NOT NULL AND expires_at <= ?`);
             this.stmtClear = this.db.prepare(`DELETE FROM ${this.tableName}`);
             this.stmtRecent = this.db.prepare(`SELECT key, value, created_at, updated_at, expires_at FROM ${this.tableName} WHERE expires_at IS NULL OR expires_at > ? ORDER BY updated_at DESC LIMIT ?`);
             this.stmtCount = this.db.prepare(`SELECT COUNT(*) as count FROM ${this.tableName}`);
+            this.stmtDataVersion = this.db.prepare('PRAGMA data_version');
         }
         catch (error) {
             logger('error', this.cacheName, `Failed to initialize SQLite database: ${getErrorMessage(error)}`);
@@ -111,6 +128,7 @@ export default class BaseCacheManager {
         if (fs.existsSync(this.filePath)) {
             await this._migrateLegacyFile();
         }
+        this._syncHotCache();
         this._preloadHotEntries();
         this.lastLoadedAt = Date.now();
         logger('debug', this.cacheName, `Initialized cache with ${this.cache.size} hot entries in RAM.`);
@@ -128,26 +146,34 @@ export default class BaseCacheManager {
                 const legacyKey = this._getLegacyKey();
                 payload = this._decodePayload(data, legacyKey);
             }
-            const entries = Object.entries(payload.entries);
-            if (entries.length > 0 && this.db && this.stmtSet) {
-                logger('info', this.cacheName, `Migrating ${entries.length} entries from legacy ${this.filePath} to SQLite...`);
-                this.db.exec('BEGIN IMMEDIATE');
-                try {
+            const db = this.db;
+            if (!db)
+                return;
+            db.exec('BEGIN IMMEDIATE');
+            try {
+                const digest = crypto.createHash('sha256').update(data).digest('hex');
+                const marker = db
+                    .prepare('INSERT OR IGNORE INTO cache_legacy_migrations (migration_key) VALUES (?)')
+                    .run(`${this.tableName}:${digest}`);
+                if (Number(marker.changes) > 0) {
+                    const insert = db.prepare('INSERT OR IGNORE INTO ' +
+                        this.tableName +
+                        ' (key, value, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?)');
                     const now = Date.now();
                     let migrated = 0;
-                    for (const [key, entry] of entries) {
-                        if (entry.expiresAt && entry.expiresAt <= now)
+                    for (const [key, entry] of Object.entries(payload.entries)) {
+                        if (entry.expiresAt !== null && entry.expiresAt <= now)
                             continue;
-                        this.stmtSet.run(key, JSON.stringify(entry.value), entry.createdAt, entry.updatedAt, entry.expiresAt);
-                        migrated++;
+                        const result = insert.run(key, JSON.stringify(entry.value), entry.createdAt, entry.updatedAt, entry.expiresAt);
+                        migrated += Number(result.changes);
                     }
-                    this.db.exec('COMMIT');
-                    logger('info', this.cacheName, `Successfully migrated ${migrated} entries to SQLite.`);
+                    logger('info', this.cacheName, 'Migrated ' + migrated + ' legacy cache entries.');
                 }
-                catch (txError) {
-                    this.db.exec('ROLLBACK');
-                    throw txError;
-                }
+                db.exec('COMMIT');
+            }
+            catch (error) {
+                db.exec('ROLLBACK');
+                throw error;
             }
             try {
                 await fsPromises.unlink(this.filePath);
@@ -155,6 +181,8 @@ export default class BaseCacheManager {
             catch { }
         }
         catch (error) {
+            if (error?.code === 'ENOENT')
+                return;
             logger('error', this.cacheName, `Failed to migrate legacy cache ${this.filePath}: ${getErrorMessage(error)}`);
         }
     }
@@ -206,17 +234,30 @@ export default class BaseCacheManager {
         }
         this.cache.clear();
     }
+    _syncHotCache() {
+        if (!this.stmtDataVersion)
+            return;
+        try {
+            const row = this.stmtDataVersion.get();
+            if (row && row.data_version !== this.observedDataVersion) {
+                this.observedDataVersion = row.data_version;
+                this.cache.clear();
+            }
+        }
+        catch {
+            this.cache.clear();
+        }
+    }
     _getValidEntry(key, shared = false) {
+        if (!shared && this.cache.size)
+            this._syncHotCache();
         const hot = shared ? undefined : this.cache.get(key);
         if (hot) {
-            if (hot.expiresAt && Date.now() > hot.expiresAt) {
-                this.cache.delete(key);
-                this.stmtDelete?.run(key);
-                return null;
-            }
             this.cache.delete(key);
-            this.cache.set(key, hot);
-            return hot;
+            if (hot.expiresAt === null || Date.now() < hot.expiresAt) {
+                this.cache.set(key, hot);
+                return hot;
+            }
         }
         if (!this.stmtGet)
             return null;
@@ -225,11 +266,8 @@ export default class BaseCacheManager {
             if (!row)
                 return null;
             const now = Date.now();
-            if (row.expires_at && now > row.expires_at) {
-                if (!shared)
-                    this.stmtDelete?.run(key);
+            if (row.expires_at !== null && now >= row.expires_at)
                 return null;
-            }
             const parsed = JSON.parse(row.value);
             const entry = {
                 value: parsed,
@@ -283,7 +321,8 @@ export default class BaseCacheManager {
         return this.stmtGet?.get(key);
     }
     _writeDiskRow(key, serialized, createdAt, updatedAt, expiresAt) {
-        this.stmtSet?.run(key, serialized, createdAt, updatedAt, expiresAt);
+        const row = this.stmtSet?.get(key, serialized, createdAt, updatedAt, expiresAt);
+        return typeof row?.created_at === 'number' ? row.created_at : undefined;
     }
     _setEntry(key, value, ttlMs) {
         const now = Date.now();
@@ -298,7 +337,8 @@ export default class BaseCacheManager {
         this._insertHotCache(key, entry);
         if (this.stmtSet) {
             try {
-                this._writeDiskRow(key, JSON.stringify(value), entry.createdAt, entry.updatedAt, entry.expiresAt);
+                entry.createdAt =
+                    this._writeDiskRow(key, JSON.stringify(value), entry.createdAt, entry.updatedAt, entry.expiresAt) ?? entry.createdAt;
             }
             catch (error) {
                 logger('error', this.cacheName, `SQLite set failed: ${getErrorMessage(error)}`);

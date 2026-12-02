@@ -159,11 +159,15 @@ export default class DosProtectionManager {
      * @param rawAddress - Client remote IP address.
      */
     incrementActiveSockets(rawAddress) {
+        if (!this.config.enabled)
+            return true;
+        const maxSockets = this.config.maxConcurrentConnectionsPerIp ?? 256;
+        if (maxSockets <= 0)
+            return true;
         const remoteAddress = this._normalizeIp(rawAddress);
         if (!remoteAddress) {
             return true;
         }
-        const maxSockets = this.config.maxConcurrentConnectionsPerIp ?? 25;
         const currentCount = this.activeSockets.get(remoteAddress) ?? 0;
         const isLimitExceeded = currentCount >= maxSockets;
         if (isLimitExceeded) {
@@ -318,7 +322,7 @@ export default class DosProtectionManager {
                     DEFAULT_CONFIG.mitigation.maxBlockDurationMs,
                 delayMs: 0
             },
-            maxConcurrentConnectionsPerIp: Math.max(1, Number(config?.maxConcurrentConnectionsPerIp ??
+            maxConcurrentConnectionsPerIp: Math.max(0, Number(config?.maxConcurrentConnectionsPerIp ??
                 DEFAULT_CONFIG.maxConcurrentConnectionsPerIp)),
             authProtection: {
                 enabled: authProtection.enabled ?? DEFAULT_CONFIG.authProtection?.enabled,

@@ -158,6 +158,18 @@ export function migrateConfig(
   const clusterTimeouts = cluster?.timeouts as
     | Record<string, JsonValue>
     | undefined
+  const sourceWorker = cluster?.specializedSourceWorker
+  if (isRecord(sourceWorker)) {
+    // Preserve the old task limit before default values are merged.
+    if (
+      sourceWorker.maxConcurrentTasks === undefined &&
+      typeof sourceWorker.tasksPerWorker === 'number'
+    ) {
+      sourceWorker.maxConcurrentTasks = sourceWorker.tasksPerWorker
+    }
+    delete sourceWorker.tasksPerWorker
+    delete sourceWorker.microWorkers
+  }
 
   const connection = getDeepValue(newConfig, 'connection')
   if (

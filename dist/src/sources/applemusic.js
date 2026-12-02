@@ -135,10 +135,11 @@ export default class AppleMusicSource {
      */
     tokenInitialized = false;
     /**
-     * Flag indicating if a setup operation is currently in progress.
+     * Shared setup or token renewal currently in progress.
      * @internal
      */
-    settingUp = false;
+    setupPromise;
+    rejectedToken;
     /**
      * Constructs a new AppleMusicSource.
      * @param nodelink - The worker NodeLink context.
@@ -161,48 +162,47 @@ export default class AppleMusicSource {
      * @public
      */
     async setup() {
-        if (this.settingUp)
+        this.setupPromise ??= this.initializeToken().finally(() => {
+            this.setupPromise = undefined;
+        });
+        return this.setupPromise;
+    }
+    async initializeToken() {
+        this.country = this.config.market || 'US';
+        this.playlistPageLimit = this.config.playlistLoadLimit ?? 0;
+        this.albumPageLimit = this.config.albumLoadLimit ?? 0;
+        this.allowExplicit = this.config.allowExplicit ?? true;
+        if (this.tokenInitialized && this.isTokenValid())
             return true;
-        this.settingUp = true;
-        try {
-            this.country = this.config.market || 'US';
-            this.playlistPageLimit = this.config.playlistLoadLimit ?? 0;
-            this.albumPageLimit = this.config.albumLoadLimit ?? 0;
-            this.allowExplicit = this.config.allowExplicit ?? true;
-            if (this.tokenInitialized && this.isTokenValid())
-                return true;
-            const cachedToken = this.nodelink.credentialManager?.get('apple_media_api_token');
-            if (cachedToken) {
-                this.mediaApiToken = cachedToken;
-                this.parseToken(cachedToken);
-                if (this.isTokenValid()) {
-                    this.tokenInitialized = true;
-                    return true;
-                }
-            }
-            if (this.config.mediaApiToken &&
-                this.config.mediaApiToken !== 'token_here') {
-                this.mediaApiToken = this.config.mediaApiToken;
-                this.parseToken(this.mediaApiToken);
-                if (this.isTokenValid()) {
-                    this.nodelink.credentialManager?.set('apple_media_api_token', this.mediaApiToken, (this.tokenExpiry || 0) - Date.now());
-                    this.tokenInitialized = true;
-                    return true;
-                }
-            }
-            const newToken = await this.fetchNewToken();
-            if (newToken) {
-                this.mediaApiToken = newToken;
-                this.parseToken(newToken);
-                this.nodelink.credentialManager?.set('apple_media_api_token', newToken, (this.tokenExpiry || 0) - Date.now());
+        const cachedToken = this.nodelink.credentialManager?.get('apple_media_api_token');
+        if (cachedToken && cachedToken !== this.rejectedToken) {
+            this.mediaApiToken = cachedToken;
+            this.parseToken(cachedToken);
+            if (this.isTokenValid()) {
                 this.tokenInitialized = true;
                 return true;
             }
-            return false;
         }
-        finally {
-            this.settingUp = false;
+        if (this.config.mediaApiToken &&
+            this.config.mediaApiToken !== 'token_here' &&
+            this.config.mediaApiToken !== this.rejectedToken) {
+            this.mediaApiToken = this.config.mediaApiToken;
+            this.parseToken(this.mediaApiToken);
+            if (this.isTokenValid()) {
+                this.nodelink.credentialManager?.set('apple_media_api_token', this.mediaApiToken, (this.tokenExpiry || 0) - Date.now());
+                this.tokenInitialized = true;
+                return true;
+            }
         }
+        const newToken = await this.fetchNewToken();
+        if (newToken) {
+            this.mediaApiToken = newToken;
+            this.parseToken(newToken);
+            this.nodelink.credentialManager?.set('apple_media_api_token', newToken, (this.tokenExpiry || 0) - Date.now());
+            this.tokenInitialized = true;
+            return true;
+        }
+        return false;
     }
     /**
      * Scrapes a new Media API token from the Apple Music browse page.
@@ -263,7 +263,7 @@ export default class AppleMusicSource {
      * @returns A promise resolving to the parsed response body or null.
      * @internal
      */
-    async apiRequest(path) {
+    async apiRequest(path, retried = false) {
         if (!this.tokenInitialized || !this.isTokenValid()) {
             const ok = await this.setup();
             if (!ok)
@@ -272,16 +272,20 @@ export default class AppleMusicSource {
         const url = path.startsWith('http')
             ? path
             : `https://amp-api.music.apple.com/v1${path}`;
+        const token = this.mediaApiToken;
         const { body, statusCode } = await http1makeRequest(url, {
             headers: {
-                Authorization: `Bearer ${this.mediaApiToken}`,
+                Authorization: `Bearer ${token}`,
                 Accept: 'application/json',
                 Origin: 'https://music.apple.com'
             }
         });
-        if (statusCode === 401) {
-            this.tokenInitialized = false;
-            return this.apiRequest(path);
+        if (statusCode === 401 && !retried) {
+            if (token && this.mediaApiToken === token) {
+                this.rejectedToken = token;
+                this.tokenInitialized = false;
+            }
+            return this.apiRequest(path, true);
         }
         return typeof statusCode === 'number' &&
             statusCode >= 200 &&

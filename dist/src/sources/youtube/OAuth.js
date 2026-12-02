@@ -8,6 +8,7 @@
  * @module YouTubeOAuth
  */
 import process from 'node:process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { logger, makeRequest } from '../../utils.js';
 const CLIENT_ID = '861556708454-d6dlm3lh05idd8npek18k6be8ba3oc68.apps.googleusercontent.com';
 const CLIENT_SECRET = 'SboVhoG9s0rNafixCSGGKXAT';
@@ -38,6 +39,8 @@ export default class OAuth {
     accessToken;
     /** Epoch timestamp in milliseconds when the in-memory token expires. */
     tokenExpiry;
+    controller = new AbortController();
+    tokenRequest;
     /**
      * Creates an OAuth helper bound to the current runtime configuration.
      *
@@ -90,13 +93,21 @@ export default class OAuth {
      * @returns Access token string, or `null` when authentication is unavailable.
      */
     async getAccessToken() {
-        if (!this.refreshToken.length ||
+        if (this.controller.signal.aborted ||
+            !this.refreshToken.length ||
             (this.refreshToken.length === 1 && this.refreshToken[0] === '')) {
             return null;
         }
         if (this.accessToken && Date.now() < this.tokenExpiry) {
             return this.accessToken;
         }
+        this.tokenRequest ??= this.requestAccessToken().finally(() => {
+            this.tokenRequest = undefined;
+        });
+        return this.tokenRequest;
+    }
+    async requestAccessToken() {
+        const { signal } = this.controller;
         const cachedToken = this.nodelink.credentialManager?.get('yt_access_token');
         if (typeof cachedToken === 'string' && cachedToken.length > 0) {
             this.accessToken = cachedToken;
@@ -124,8 +135,11 @@ export default class OAuth {
                             client_secret: CLIENT_SECRET,
                             refresh_token: currentToken,
                             grant_type: 'refresh_token'
-                        }
+                        },
+                        signal
                     });
+                    if (signal.aborted)
+                        return null;
                     const response = (body ?? {});
                     if (!error &&
                         statusCode === 200 &&
@@ -138,7 +152,14 @@ export default class OAuth {
                     }
                 }
                 catch { }
-                await new Promise((resolve) => setTimeout(resolve, 2000));
+                if (signal.aborted)
+                    return null;
+                try {
+                    await delay(2000, undefined, { signal });
+                }
+                catch {
+                    return null;
+                }
             }
             this.currentTokenIndex =
                 (this.currentTokenIndex + 1) % this.refreshToken.length;
@@ -147,6 +168,11 @@ export default class OAuth {
         this.accessToken = null;
         this.tokenExpiry = 0;
         return null;
+    }
+    cleanup() {
+        this.controller.abort();
+        this.accessToken = null;
+        this.tokenExpiry = 0;
     }
     /**
      * Validates whether the currently configured refresh tokens still work.

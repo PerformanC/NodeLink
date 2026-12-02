@@ -6,6 +6,7 @@ import http2 from 'node:http2';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
+import { addAbortSignal } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { URL } from 'node:url';
 import util from 'node:util';
@@ -1609,6 +1610,8 @@ async function _internalHttp1Request(urlString, options = {}) {
             else if (encoding === 'deflate') {
                 finalStream = res.pipe(zlib.createInflate());
             }
+            if (signal && finalStream !== res)
+                addAbortSignal(signal, finalStream);
             let cleanupBody;
             const responseErrorHandler = (err) => {
                 cleanupBody?.();
@@ -1797,7 +1800,8 @@ async function http1makeRequest(urlString, options = {}) {
  * @public
  */
 async function makeRequest(urlString, options = {}, nodelink) {
-    const { method = 'GET', headers: customHeaders = {}, body, timeout = Math.max(1, options?.timeout ?? 30000), streamOnly = false, disableBodyCompression = false, maxRedirects = DEFAULT_MAX_REDIRECTS, maxResponseBodyBytes = DEFAULT_MAX_RESPONSE_BODY_BYTES, _redirectsFollowed = 0 } = options;
+    const { method = 'GET', headers: customHeaders = {}, body, timeout = Math.max(1, options?.timeout ?? 30000), streamOnly = false, signal, disableBodyCompression = false, maxRedirects = DEFAULT_MAX_REDIRECTS, maxResponseBodyBytes = DEFAULT_MAX_RESPONSE_BODY_BYTES, _redirectsFollowed = 0 } = options;
+    signal?.throwIfAborted();
     const finalNodeLink = nodelink || runtime.nodelink;
     const logId = crypto.randomBytes(4).toString('hex');
     if (loggingConfig.debug?.network) {
@@ -1864,6 +1868,10 @@ async function makeRequest(urlString, options = {}, nodelink) {
                 return;
             fallbackStarted = true;
             releaseStream();
+            if (signal?.aborted) {
+                reject(signal.reason);
+                return;
+            }
             if (isProtocolOrAlpnFailure(error)) {
                 try {
                     const url = new URL(urlString);
@@ -1875,6 +1883,7 @@ async function makeRequest(urlString, options = {}, nodelink) {
         };
         const trySendHttp2Request = (retryCount = 0) => {
             try {
+                signal?.throwIfAborted();
                 currentUrl = new URL(urlString);
                 pooledEntry = getOrCreateHttp2Session(currentUrl.origin, localAddress);
                 session = pooledEntry.session;
@@ -1981,6 +1990,10 @@ async function makeRequest(urlString, options = {}, nodelink) {
                         return;
                     if (!reqClosed)
                         reqClosed = true;
+                    if (signal?.aborted) {
+                        handleHttp2Failure(err);
+                        return;
+                    }
                     if (isRetryableHttp2Error(err) && retryCount < 2) {
                         if (pooledEntry) {
                             pooledEntry.closed = true;
@@ -2062,6 +2075,8 @@ async function makeRequest(urlString, options = {}, nodelink) {
                         responseStream = req.pipe(zlib.createGunzip());
                     else if (encoding === 'deflate')
                         responseStream = req.pipe(zlib.createInflate());
+                    if (signal && responseStream !== req)
+                        addAbortSignal(signal, responseStream);
                     if (streamOnly) {
                         responseStream.on('end', releaseStream);
                         responseStream.on('error', releaseStream);
@@ -2120,6 +2135,8 @@ async function makeRequest(urlString, options = {}, nodelink) {
                             releaseStream();
                     }
                 });
+                if (signal)
+                    addAbortSignal(signal, req);
                 if (body && !['GET', 'HEAD'].includes(method)) {
                     if (Buffer.isBuffer(body) || body instanceof Uint8Array) {
                         req.end(Buffer.from(body));

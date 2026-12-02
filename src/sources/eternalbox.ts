@@ -379,6 +379,8 @@ export default class EternalboxSource implements SourceInstance {
       const maxReconnects = this.config.maxReconnects ?? 0
       const reconnectDelayMs = this.config.reconnectDelayMs ?? 1000
       const allowInfinite = maxReconnects === 0
+      const abort = new AbortController()
+      let reconnectTimer: NodeJS.Timeout | undefined
 
       const cleanupCurrent = () => {
         if (currentStream && !currentStream.destroyed) currentStream.destroy()
@@ -386,14 +388,16 @@ export default class EternalboxSource implements SourceInstance {
       }
 
       const scheduleReconnect = () => {
-        if (stopped) return
+        if (stopped || reconnectTimer) return
         if (!allowInfinite && reconnects >= maxReconnects) {
           out.end()
           return
         }
         reconnects += 1
-        setTimeout(() => {
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = undefined
           startRequest().catch((err) => {
+            if (stopped) return
             logger('error', 'Eternalbox', `Reconnect failed: ${err.message}`)
             scheduleReconnect()
           })
@@ -405,20 +409,27 @@ export default class EternalboxSource implements SourceInstance {
         const response = await http1makeRequest(url, {
           method: 'GET',
           streamOnly: true,
-          headers
+          headers,
+          signal: abort.signal
         })
+        const responseStream = response.stream as Readable | undefined
+        if (stopped) {
+          responseStream?.destroy()
+          return
+        }
 
         if (
-          !response.stream ||
+          !responseStream ||
           (response.statusCode && response.statusCode >= 400)
         ) {
+          responseStream?.destroy()
           throw new Error(
             `Stream request failed with status ${response.statusCode}`
           )
         }
 
         lastHeaders = (response.headers as Record<string, string>) || null
-        currentStream = response.stream as Readable
+        currentStream = responseStream
         currentStream.pipe(out, { end: false })
         currentStream.on('end', () => {
           cleanupCurrent()
@@ -431,16 +442,18 @@ export default class EternalboxSource implements SourceInstance {
         })
       }
 
-      out.on('close', () => {
+      const stop = () => {
+        if (stopped) return
         stopped = true
+        clearTimeout(reconnectTimer)
+        abort.abort()
         cleanupCurrent()
-      })
-      out.on('error', () => {
-        stopped = true
-        cleanupCurrent()
-      })
+      }
+      out.once('close', stop)
+      out.once('error', stop)
 
       startRequest().catch((err) => {
+        if (stopped) return
         logger('error', 'Eternalbox', `Failed to load stream: ${err.message}`)
         scheduleReconnect()
       })
@@ -790,18 +803,22 @@ export default class EternalboxSource implements SourceInstance {
     id: string
   ): Promise<Record<string, unknown> | null> {
     if (!this.config.enrichSpotify) return null
-    const spotify = this.nodelink.sources?.getSource('spotify') as
-      | (SourceInstance & {
-          _apiRequest: (p: string) => Promise<Record<string, unknown>>
-          accessToken: string | null
-        })
-      | undefined
-    if (!spotify || typeof spotify._apiRequest !== 'function') return null
+    const sources = this.nodelink.sources
+    const fetch = async () => {
+      const spotify = sources?.getSource('spotify') as
+        | (SourceInstance & {
+            _apiRequest: (p: string) => Promise<Record<string, unknown>>
+            accessToken: string | null
+          })
+        | undefined
+      if (!spotify || typeof spotify._apiRequest !== 'function') return null
+      return spotify._apiRequest(`/tracks/${id}`)
+    }
 
     try {
-      await spotify.setup?.()
-      if (!spotify.accessToken) return null
-      return await spotify._apiRequest(`/tracks/${id}`)
+      return await (sources?.withSourceLease
+        ? sources.withSourceLease('spotify', fetch)
+        : fetch())
     } catch {
       return null
     }

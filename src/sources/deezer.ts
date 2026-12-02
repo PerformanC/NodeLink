@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer'
 import crypto from 'node:crypto'
 import { performance } from 'node:perf_hooks'
 import { PassThrough, type Readable } from 'node:stream'
+import { setTimeout as delay } from 'node:timers/promises'
 import BlowfishCBC from '../decrypters/blowfish-cbc.ts'
 import type {
   SourceResult,
@@ -1441,7 +1442,16 @@ export default class DeezerSource implements SourceVariantHandler {
     _format?: string,
     additionalData?: TrackUrlResult['additionalData']
   ): Promise<TrackStreamResult | SourceResult> {
+    const playerSignal =
+      additionalData?.signal instanceof AbortSignal
+        ? additionalData.signal
+        : undefined
+    const controller = new AbortController()
+    const signal = playerSignal
+      ? AbortSignal.any([controller.signal, playerSignal])
+      : controller.signal
     try {
+      signal.throwIfAborted()
       const streamData = this.getAdditionalData(additionalData)
       if (!streamData.SNG_ID) {
         return this.createException(
@@ -1498,15 +1508,18 @@ export default class DeezerSource implements SourceVariantHandler {
       const response = await makeRequest(url, {
         method: 'GET',
         streamOnly: true,
+        signal,
         headers
       })
 
       if (
+        signal.aborted ||
         response.error ||
         (response.statusCode !== 200 && response.statusCode !== 206) ||
         !response.stream
       ) {
         ;(response.stream as Readable | undefined)?.destroy()
+        signal.throwIfAborted()
         const message =
           response.error ??
           `Request failed with status ${response.statusCode ?? 'unknown'}`
@@ -1560,9 +1573,18 @@ export default class DeezerSource implements SourceVariantHandler {
 
       const cancel = (): void => {
         cancelled = true
+        signal.removeEventListener('abort', onAbort)
+        outputStream.off('close', cancel)
+        outputStream.off('error', cancel)
+        controller.abort()
         sourceStream?.destroy()
         sourceStream = undefined
       }
+      const onAbort = () => {
+        cancel()
+        outputStream.destroy()
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
       outputStream.once('close', cancel)
       outputStream.once('error', cancel)
 
@@ -1613,6 +1635,7 @@ export default class DeezerSource implements SourceVariantHandler {
               const resumed = await makeRequest(url, {
                 method: 'GET',
                 streamOnly: true,
+                signal,
                 headers: {
                   Range: `bytes=${offset}-`,
                   'accept-encoding': 'identity'
@@ -1798,13 +1821,15 @@ export default class DeezerSource implements SourceVariantHandler {
             if (retriesWithoutStableProgress < retryDelays.length) {
               const baseDelay =
                 retryDelays[retriesWithoutStableProgress++] ?? 250
-              const delay = Math.round(baseDelay * (0.75 + Math.random() * 0.5))
+              const retryDelay = Math.round(
+                baseDelay * (0.75 + Math.random() * 0.5)
+              )
               logger(
                 'debug',
                 'Sources',
-                `Deezer stream connection interrupted for track ${decodedTrack.title} at byte ${rangeStart + bytesReceived}: ${streamError.message}. Retrying at aligned boundary in ${delay}ms (attempt ${retriesWithoutStableProgress}/${retryDelays.length})...`
+                `Deezer stream connection interrupted for track ${decodedTrack.title} at byte ${rangeStart + bytesReceived}: ${streamError.message}. Retrying at aligned boundary in ${retryDelay}ms (attempt ${retriesWithoutStableProgress}/${retryDelays.length})...`
               )
-              await new Promise((resolve) => setTimeout(resolve, delay))
+              await delay(retryDelay, undefined, { signal }).catch(() => {})
               continue
             }
             logger(
@@ -1817,8 +1842,6 @@ export default class DeezerSource implements SourceVariantHandler {
           }
         }
 
-        outputStream.removeListener('close', cancel)
-        outputStream.removeListener('error', cancel)
         if (cancelled || outputStream.destroyed) return
         if (remainder.length > 0) {
           let toWrite: Buffer | null = remainder
@@ -1847,6 +1870,8 @@ export default class DeezerSource implements SourceVariantHandler {
 
       return { stream: outputStream }
     } catch (error) {
+      if (signal.aborted)
+        return this.createException('Deezer playback cancelled', 'common')
       logger(
         'error',
         'Sources',

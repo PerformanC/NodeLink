@@ -206,6 +206,8 @@ export default class SegmentFetcher {
     })
 
     if (error || (statusCode !== 200 && statusCode !== 206)) {
+      const responseStream = stream as Readable | undefined
+      responseStream?.destroy()
       if (statusCode === 403) {
         logger(
           'warn',

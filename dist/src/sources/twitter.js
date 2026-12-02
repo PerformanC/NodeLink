@@ -154,6 +154,7 @@ export default class TwitterSource {
      * Expiration timestamp for the current guest token.
      */
     tokenExpiry;
+    guestTokenRefresh;
     /**
      * Creates a new Twitter source wrapper.
      *
@@ -471,6 +472,12 @@ export default class TwitterSource {
      * @returns `true` when a guest token was obtained.
      */
     async refreshGuestToken() {
+        this.guestTokenRefresh ??= this.activateGuestToken().finally(() => {
+            this.guestTokenRefresh = undefined;
+        });
+        return this.guestTokenRefresh;
+    }
+    async activateGuestToken() {
         const endpoints = [
             'https://api.x.com/1.1/guest/activate.json',
             'https://api.twitter.com/1.1/guest/activate.json'

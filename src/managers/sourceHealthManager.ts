@@ -108,7 +108,8 @@ export default class SourceHealthManager extends EventEmitter {
   private idleCheckInterval: NodeJS.Timeout | null = null
   private probeInterval: NodeJS.Timeout | null = null
   private isProbing = false
-  private probeRunner: ((sourceName: string) => Promise<void>) | null = null
+  private probeRunner: ((sourceName: string) => Promise<void | false>) | null =
+    null
   private probeSources = new Set<string>()
   private probeCursor = 0
   private nextProbeAt: number | null = null
@@ -154,7 +155,7 @@ export default class SourceHealthManager extends EventEmitter {
 
   /** Attaches the source-test-backed lightweight probe runner once providers are loaded. */
   public setProbeRunner(
-    runner: (sourceName: string) => Promise<void>,
+    runner: (sourceName: string) => Promise<void | false>,
     sources: string[]
   ): void {
     this.probeRunner = runner
@@ -266,12 +267,18 @@ export default class SourceHealthManager extends EventEmitter {
    */
   public async probeSource(sourceName: string): Promise<void> {
     const record = this.records.get(sourceName)
-    if (!record || record.status === 'misconfigured' || !this.probeRunner)
+    if (
+      !record ||
+      record.status === 'misconfigured' ||
+      !this.probeRunner ||
+      !this.probeSources.has(sourceName) ||
+      this.activeProbeSources.has(sourceName)
+    )
       return
     const start = performance.now()
     this.activeProbeSources.set(sourceName, Date.now())
     try {
-      await this.probeRunner(sourceName)
+      if ((await this.probeRunner(sourceName)) === false) return
       this.recordSuccess(sourceName, Math.round(performance.now() - start))
     } catch (err: unknown) {
       this.recordFailure(sourceName, Math.round(performance.now() - start), err)

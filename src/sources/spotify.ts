@@ -239,6 +239,7 @@ export default class SpotifySource implements SourceInstance {
    * @internal
    */
   private refreshPromises = new Map<SpotifyTokenType, Promise<boolean>>()
+  private readonly refreshController = new AbortController()
 
   /**
    * Predictive token refresh timers.
@@ -348,6 +349,7 @@ export default class SpotifySource implements SourceInstance {
    * @internal
    */
   private async _ensureToken(type: SpotifyTokenType): Promise<boolean> {
+    if (this.refreshController.signal.aborted) return false
     const now = Date.now()
     let token: string | null = null
     let expiry: number | null = null
@@ -371,6 +373,11 @@ export default class SpotifySource implements SourceInstance {
       return true
     }
 
+    return this._refreshTokenOnce(type)
+  }
+
+  private async _refreshTokenOnce(type: SpotifyTokenType): Promise<boolean> {
+    if (this.refreshController.signal.aborted) return false
     const inflight = this.refreshPromises.get(type)
     if (inflight) return inflight
 
@@ -389,6 +396,7 @@ export default class SpotifySource implements SourceInstance {
    * @internal
    */
   private _scheduleTokenRefresh(type: SpotifyTokenType, expiry: number) {
+    if (this.refreshController.signal.aborted) return
     const existing = this.tokenRefreshTimers.get(type)
     if (existing) clearTimeout(existing)
 
@@ -397,7 +405,8 @@ export default class SpotifySource implements SourceInstance {
 
     if (timeUntilRefresh > 0) {
       const timer = setTimeout(() => {
-        this._refreshToken(type).catch(() => {})
+        this.tokenRefreshTimers.delete(type)
+        void this._refreshTokenOnce(type).catch(() => {})
       }, timeUntilRefresh)
       timer.unref?.()
       this.tokenRefreshTimers.set(type, timer)
@@ -414,7 +423,8 @@ export default class SpotifySource implements SourceInstance {
    */
   private async _refreshToken(type: SpotifyTokenType): Promise<boolean> {
     const cm = this.nodelink.credentialManager
-    if (!cm) return false
+    const { signal } = this.refreshController
+    if (!cm || signal.aborted) return false
 
     try {
       if (type === 'official') {
@@ -431,9 +441,11 @@ export default class SpotifySource implements SourceInstance {
               'Content-Type': 'application/x-www-form-urlencoded'
             },
             body: 'grant_type=client_credentials',
-            disableBodyCompression: true
+            disableBodyCompression: true,
+            signal
           }
         )
+        if (signal.aborted) return false
 
         const body = res.body as { access_token?: string; expires_in?: number }
         if (res.statusCode === 200 && body.access_token) {
@@ -450,7 +462,8 @@ export default class SpotifySource implements SourceInstance {
         try {
           const spDc = type === 'mobile' ? this.config.sp_dc : null
           const product = type === 'mobile' ? 'mobile-web-player' : 'web-player'
-          const data = await getLocalToken(spDc, product)
+          const data = await getLocalToken(spDc, product, signal)
+          if (signal.aborted) return false
           if (data?.accessToken) {
             const ttl = data.accessTokenExpirationTimestampMs
               ? data.accessTokenExpirationTimestampMs - Date.now()
@@ -479,6 +492,7 @@ export default class SpotifySource implements SourceInstance {
             return true
           }
         } catch (e) {
+          if (signal.aborted) return false
           logger(
             'debug',
             'Spotify',
@@ -489,8 +503,10 @@ export default class SpotifySource implements SourceInstance {
         if (this.config.externalAuthUrl) {
           try {
             const res = await http1makeRequest(this.config.externalAuthUrl, {
-              disableBodyCompression: true
+              disableBodyCompression: true,
+              signal
             })
+            if (signal.aborted) return false
             const body = res.body as {
               accessToken?: string
               accessTokenExpirationTimestampMs?: number
@@ -510,6 +526,7 @@ export default class SpotifySource implements SourceInstance {
               return true
             }
           } catch (e) {
+            if (signal.aborted) return false
             logger(
               'debug',
               'Spotify',
@@ -521,6 +538,7 @@ export default class SpotifySource implements SourceInstance {
 
       return false
     } catch (e) {
+      if (signal.aborted) return false
       logger(
         'error',
         'Spotify',
@@ -535,12 +553,18 @@ export default class SpotifySource implements SourceInstance {
    * @public
    */
   public cleanup(): void {
+    this.refreshController.abort()
     for (const timer of this.tokenRefreshTimers.values()) {
       clearTimeout(timer)
     }
     this.tokenRefreshTimers.clear()
     this.inFlightResolves.clear()
     this.inFlightTrackUrls.clear()
+  }
+
+  public async dispose(): Promise<void> {
+    this.cleanup()
+    await Promise.allSettled(this.refreshPromises.values())
   }
 
   /**

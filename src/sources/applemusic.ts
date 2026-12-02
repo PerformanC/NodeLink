@@ -9,11 +9,7 @@ import type {
   WorkerNodeLink
 } from '../typings/sources/source.types.ts'
 import type { SourceTestCase } from '../typings/sources/test.types.ts'
-import {
-  encodeTrack,
-  getBestMatch,
-  http1makeRequest
-} from '../utils.ts'
+import { encodeTrack, getBestMatch, http1makeRequest } from '../utils.ts'
 
 /**
  * Metadata for Apple Music catalog resource attributes.
@@ -251,10 +247,11 @@ export default class AppleMusicSource implements SourceInstance {
   private tokenInitialized = false
 
   /**
-   * Flag indicating if a setup operation is currently in progress.
+   * Shared setup or token renewal currently in progress.
    * @internal
    */
-  private settingUp = false
+  private setupPromise?: Promise<boolean>
+  private rejectedToken?: string
 
   /**
    * Constructs a new AppleMusicSource.
@@ -280,63 +277,64 @@ export default class AppleMusicSource implements SourceInstance {
    * @public
    */
   public async setup(): Promise<boolean> {
-    if (this.settingUp) return true
-    this.settingUp = true
+    this.setupPromise ??= this.initializeToken().finally(() => {
+      this.setupPromise = undefined
+    })
+    return this.setupPromise
+  }
 
-    try {
-      this.country = this.config.market || 'US'
-      this.playlistPageLimit = this.config.playlistLoadLimit ?? 0
-      this.albumPageLimit = this.config.albumLoadLimit ?? 0
-      this.allowExplicit = this.config.allowExplicit ?? true
+  private async initializeToken(): Promise<boolean> {
+    this.country = this.config.market || 'US'
+    this.playlistPageLimit = this.config.playlistLoadLimit ?? 0
+    this.albumPageLimit = this.config.albumLoadLimit ?? 0
+    this.allowExplicit = this.config.allowExplicit ?? true
 
-      if (this.tokenInitialized && this.isTokenValid()) return true
+    if (this.tokenInitialized && this.isTokenValid()) return true
 
-      const cachedToken = this.nodelink.credentialManager?.get<string>(
-        'apple_media_api_token'
-      )
-      if (cachedToken) {
-        this.mediaApiToken = cachedToken
-        this.parseToken(cachedToken)
-        if (this.isTokenValid()) {
-          this.tokenInitialized = true
-          return true
-        }
+    const cachedToken = this.nodelink.credentialManager?.get<string>(
+      'apple_media_api_token'
+    )
+    if (cachedToken && cachedToken !== this.rejectedToken) {
+      this.mediaApiToken = cachedToken
+      this.parseToken(cachedToken)
+      if (this.isTokenValid()) {
+        this.tokenInitialized = true
+        return true
       }
+    }
 
-      if (
-        this.config.mediaApiToken &&
-        this.config.mediaApiToken !== 'token_here'
-      ) {
-        this.mediaApiToken = this.config.mediaApiToken
-        this.parseToken(this.mediaApiToken)
-        if (this.isTokenValid()) {
-          this.nodelink.credentialManager?.set(
-            'apple_media_api_token',
-            this.mediaApiToken,
-            (this.tokenExpiry || 0) - Date.now()
-          )
-          this.tokenInitialized = true
-          return true
-        }
-      }
-
-      const newToken = await this.fetchNewToken()
-      if (newToken) {
-        this.mediaApiToken = newToken
-        this.parseToken(newToken)
+    if (
+      this.config.mediaApiToken &&
+      this.config.mediaApiToken !== 'token_here' &&
+      this.config.mediaApiToken !== this.rejectedToken
+    ) {
+      this.mediaApiToken = this.config.mediaApiToken
+      this.parseToken(this.mediaApiToken)
+      if (this.isTokenValid()) {
         this.nodelink.credentialManager?.set(
           'apple_media_api_token',
-          newToken,
+          this.mediaApiToken,
           (this.tokenExpiry || 0) - Date.now()
         )
         this.tokenInitialized = true
         return true
       }
-
-      return false
-    } finally {
-      this.settingUp = false
     }
+
+    const newToken = await this.fetchNewToken()
+    if (newToken) {
+      this.mediaApiToken = newToken
+      this.parseToken(newToken)
+      this.nodelink.credentialManager?.set(
+        'apple_media_api_token',
+        newToken,
+        (this.tokenExpiry || 0) - Date.now()
+      )
+      this.tokenInitialized = true
+      return true
+    }
+
+    return false
   }
 
   /**
@@ -409,7 +407,10 @@ export default class AppleMusicSource implements SourceInstance {
    * @returns A promise resolving to the parsed response body or null.
    * @internal
    */
-  private async apiRequest<T>(path: string): Promise<T | null> {
+  private async apiRequest<T>(
+    path: string,
+    retried = false
+  ): Promise<T | null> {
     if (!this.tokenInitialized || !this.isTokenValid()) {
       const ok = await this.setup()
       if (!ok) throw new Error('Apple Music token unavailable')
@@ -418,17 +419,21 @@ export default class AppleMusicSource implements SourceInstance {
     const url = path.startsWith('http')
       ? path
       : `https://amp-api.music.apple.com/v1${path}`
+    const token = this.mediaApiToken
     const { body, statusCode } = await http1makeRequest(url, {
       headers: {
-        Authorization: `Bearer ${this.mediaApiToken}`,
+        Authorization: `Bearer ${token}`,
         Accept: 'application/json',
         Origin: 'https://music.apple.com'
       }
     })
 
-    if (statusCode === 401) {
-      this.tokenInitialized = false
-      return this.apiRequest<T>(path)
+    if (statusCode === 401 && !retried) {
+      if (token && this.mediaApiToken === token) {
+        this.rejectedToken = token
+        this.tokenInitialized = false
+      }
+      return this.apiRequest<T>(path, true)
     }
 
     return typeof statusCode === 'number' &&
@@ -586,7 +591,8 @@ export default class AppleMusicSource implements SourceInstance {
           isAlbum: true,
           createdAt: (album.attributes as any)?.releaseDate || null,
           totalTracks: album.attributes?.trackCount ?? tracks.length,
-          isPartial: (album.attributes?.trackCount ?? tracks.length) > tracks.length
+          isPartial:
+            (album.attributes?.trackCount ?? tracks.length) > tracks.length
         }
       }
     }
@@ -630,7 +636,8 @@ export default class AppleMusicSource implements SourceInstance {
           artworkUrl: this.parseArtwork(playlist.attributes?.artwork) || '',
           author: playlist.attributes?.curatorName?.trim() || '',
           updatedAt: (playlist.attributes as any)?.lastModifiedDate || null,
-          totalTracks: playlist.relationships?.tracks?.meta?.total ?? tracks.length,
+          totalTracks:
+            playlist.relationships?.tracks?.meta?.total ?? tracks.length,
           isPartial:
             (playlist.relationships?.tracks?.meta?.total ?? tracks.length) >
             tracks.length

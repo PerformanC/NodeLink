@@ -166,12 +166,17 @@ export default class SourceHealthManager extends EventEmitter {
      */
     async probeSource(sourceName) {
         const record = this.records.get(sourceName);
-        if (!record || record.status === 'misconfigured' || !this.probeRunner)
+        if (!record ||
+            record.status === 'misconfigured' ||
+            !this.probeRunner ||
+            !this.probeSources.has(sourceName) ||
+            this.activeProbeSources.has(sourceName))
             return;
         const start = performance.now();
         this.activeProbeSources.set(sourceName, Date.now());
         try {
-            await this.probeRunner(sourceName);
+            if ((await this.probeRunner(sourceName)) === false)
+                return;
             this.recordSuccess(sourceName, Math.round(performance.now() - start));
         }
         catch (err) {

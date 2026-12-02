@@ -213,7 +213,9 @@ export default class PandoraSource implements SourceInstance {
     if (this.authToken) return true
     if (this.setupPromise) return this.setupPromise
 
-    this.setupPromise = this.performSetup()
+    this.setupPromise = this.performSetup().finally(() => {
+      this.setupPromise = null
+    })
     return this.setupPromise
   }
 
@@ -738,11 +740,23 @@ export default class PandoraSource implements SourceInstance {
       }
     ) as Record<string, unknown> | undefined
     const rawTotalNum =
-      (typeof rawData?.totalTracks === 'number' && rawData.totalTracks >= 0 ? rawData.totalTracks : null) ??
-      (typeof rawData?.totalCount === 'number' && rawData.totalCount >= 0 ? rawData.totalCount : null) ??
-      (typeof rawData?.trackCount === 'number' && rawData.trackCount >= 0 ? rawData.trackCount : null) ??
-      (typeof albumAnnotation?.trackCount === 'number' && albumAnnotation.trackCount >= 0 ? (albumAnnotation.trackCount as number) : null) ??
-      (typeof albumAnnotation?.totalTracks === 'number' && albumAnnotation.totalTracks >= 0 ? (albumAnnotation.totalTracks as number) : null) ??
+      (typeof rawData?.totalTracks === 'number' && rawData.totalTracks >= 0
+        ? rawData.totalTracks
+        : null) ??
+      (typeof rawData?.totalCount === 'number' && rawData.totalCount >= 0
+        ? rawData.totalCount
+        : null) ??
+      (typeof rawData?.trackCount === 'number' && rawData.trackCount >= 0
+        ? rawData.trackCount
+        : null) ??
+      (typeof albumAnnotation?.trackCount === 'number' &&
+      albumAnnotation.trackCount >= 0
+        ? (albumAnnotation.trackCount as number)
+        : null) ??
+      (typeof albumAnnotation?.totalTracks === 'number' &&
+      albumAnnotation.totalTracks >= 0
+        ? (albumAnnotation.totalTracks as number)
+        : null) ??
       null
 
     let totalTracks: number | null = null
@@ -912,10 +926,18 @@ export default class PandoraSource implements SourceInstance {
 
     const rawData = data as Record<string, unknown> | undefined
     const rawTotalNum =
-      (typeof rawData?.totalTracks === 'number' && rawData.totalTracks >= 0 ? rawData.totalTracks : null) ??
-      (typeof rawData?.totalCount === 'number' && rawData.totalCount >= 0 ? rawData.totalCount : null) ??
-      (typeof rawData?.trackCount === 'number' && rawData.trackCount >= 0 ? rawData.trackCount : null) ??
-      (typeof rawData?.total === 'number' && rawData.total >= 0 ? rawData.total : null) ??
+      (typeof rawData?.totalTracks === 'number' && rawData.totalTracks >= 0
+        ? rawData.totalTracks
+        : null) ??
+      (typeof rawData?.totalCount === 'number' && rawData.totalCount >= 0
+        ? rawData.totalCount
+        : null) ??
+      (typeof rawData?.trackCount === 'number' && rawData.trackCount >= 0
+        ? rawData.trackCount
+        : null) ??
+      (typeof rawData?.total === 'number' && rawData.total >= 0
+        ? rawData.total
+        : null) ??
       null
 
     let totalTracks: number | null = null

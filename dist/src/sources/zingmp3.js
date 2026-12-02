@@ -151,6 +151,7 @@ export default class ZingMp3Source {
      * @internal
      */
     cookieCachedAt = 0;
+    pendingSession;
     /**
      * Configured or fallback Vietnam IPv4 address used for bypassing geo-restrictions.
      * @internal
@@ -576,8 +577,10 @@ export default class ZingMp3Source {
             : res.body;
         // If server reports session or permission error, reset session and retry once
         if (body && (body.err === -403 || body.err === -201)) {
-            this.cachedCookieHeader = '';
-            this.cookieCachedAt = 0;
+            if (this.cachedCookieHeader === cookieHeader) {
+                this.cachedCookieHeader = '';
+                this.cookieCachedAt = 0;
+            }
             const refreshedCookie = await this.ensureSession();
             const retryRes = await http1makeRequest(url, {
                 method: 'GET',
@@ -644,6 +647,12 @@ export default class ZingMp3Source {
             now - this.cookieCachedAt < SESSION_CACHE_TTL) {
             return this.cachedCookieHeader;
         }
+        this.pendingSession ??= this.fetchSession().finally(() => {
+            this.pendingSession = undefined;
+        });
+        return this.pendingSession;
+    }
+    async fetchSession() {
         const res = await http1makeRequest(DOMAIN, {
             method: 'GET',
             headers: {
@@ -664,7 +673,7 @@ export default class ZingMp3Source {
         else {
             this.cachedCookieHeader = `zmp3_app_version.1=1224; zmp3_rqid=MHwxMTgdUngNjkdUngMTM1LjF8djEdUngMjIdUngNHwxNzk0MTAzNTmUsIC2MjQw`;
         }
-        this.cookieCachedAt = now;
+        this.cookieCachedAt = Date.now();
         return this.cachedCookieHeader;
     }
 }

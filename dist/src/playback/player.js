@@ -1009,7 +1009,7 @@ export class Player {
             extraData.isEncrypted = resolvedUrlData.isEncrypted;
         }
         signal?.throwIfAborted();
-        if (signal && extraData.youtubePlayback)
+        if (signal && (extraData.youtubePlayback || track.sourceName === 'deezer'))
             extraData.signal = signal;
         const fetched = await this.nodelink.sources.getTrackStream(track, resolvedUrlData.url, resolvedUrlData.protocol, additionalData);
         if (signal?.aborted) {

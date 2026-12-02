@@ -34,8 +34,20 @@ export const config = {
         specializedSourceWorker: {
             enabled: true,
             count: 1,
-            microWorkers: 2,
-            tasksPerWorker: 32,
+            maxConcurrentTasks: 64,
+            maxConcurrentStreams: 32,
+            maxQueuedTasks: 512,
+            eventLoopResolutionMs: 10,
+            lifecycle: {
+                pinned: [],
+                prewarm: [],
+                idleMs: 300_000,
+                maxPreparing: 4,
+                maxPending: 64,
+                maxActivePerProvider: 0,
+                backoffMs: 30_000,
+                minAvailableMemoryMb: 0
+            },
             silentLogs: true
         },
         streamTransport: {
@@ -205,7 +217,7 @@ export const config = {
             maxBlockDurationMs: 2400000,
             delayMs: 0
         },
-        maxConcurrentConnectionsPerIp: 25,
+        maxConcurrentConnectionsPerIp: 256,
         authProtection: {
             enabled: true,
             maxFailures: 5,

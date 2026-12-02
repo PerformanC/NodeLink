@@ -172,6 +172,7 @@ export default class SpotifySource {
      * @internal
      */
     refreshPromises = new Map();
+    refreshController = new AbortController();
     /**
      * Predictive token refresh timers.
      * @internal
@@ -256,6 +257,8 @@ export default class SpotifySource {
      * @internal
      */
     async _ensureToken(type) {
+        if (this.refreshController.signal.aborted)
+            return false;
         const now = Date.now();
         let token = null;
         let expiry = null;
@@ -276,6 +279,11 @@ export default class SpotifySource {
             now < expiry - TOKEN_REFRESH_MARGIN_MS) {
             return true;
         }
+        return this._refreshTokenOnce(type);
+    }
+    async _refreshTokenOnce(type) {
+        if (this.refreshController.signal.aborted)
+            return false;
         const inflight = this.refreshPromises.get(type);
         if (inflight)
             return inflight;
@@ -293,6 +301,8 @@ export default class SpotifySource {
      * @internal
      */
     _scheduleTokenRefresh(type, expiry) {
+        if (this.refreshController.signal.aborted)
+            return;
         const existing = this.tokenRefreshTimers.get(type);
         if (existing)
             clearTimeout(existing);
@@ -300,7 +310,8 @@ export default class SpotifySource {
         const timeUntilRefresh = expiry - now - TOKEN_REFRESH_MARGIN_MS;
         if (timeUntilRefresh > 0) {
             const timer = setTimeout(() => {
-                this._refreshToken(type).catch(() => { });
+                this.tokenRefreshTimers.delete(type);
+                void this._refreshTokenOnce(type).catch(() => { });
             }, timeUntilRefresh);
             timer.unref?.();
             this.tokenRefreshTimers.set(type, timer);
@@ -316,7 +327,8 @@ export default class SpotifySource {
      */
     async _refreshToken(type) {
         const cm = this.nodelink.credentialManager;
-        if (!cm)
+        const { signal } = this.refreshController;
+        if (!cm || signal.aborted)
             return false;
         try {
             if (type === 'official') {
@@ -330,8 +342,11 @@ export default class SpotifySource {
                         'Content-Type': 'application/x-www-form-urlencoded'
                     },
                     body: 'grant_type=client_credentials',
-                    disableBodyCompression: true
+                    disableBodyCompression: true,
+                    signal
                 });
+                if (signal.aborted)
+                    return false;
                 const body = res.body;
                 if (res.statusCode === 200 && body.access_token) {
                     this.accessToken = body.access_token;
@@ -346,7 +361,9 @@ export default class SpotifySource {
                 try {
                     const spDc = type === 'mobile' ? this.config.sp_dc : null;
                     const product = type === 'mobile' ? 'mobile-web-player' : 'web-player';
-                    const data = await getLocalToken(spDc, product);
+                    const data = await getLocalToken(spDc, product, signal);
+                    if (signal.aborted)
+                        return false;
                     if (data?.accessToken) {
                         const ttl = data.accessTokenExpirationTimestampMs
                             ? data.accessTokenExpirationTimestampMs - Date.now()
@@ -368,13 +385,18 @@ export default class SpotifySource {
                     }
                 }
                 catch (e) {
+                    if (signal.aborted)
+                        return false;
                     logger('debug', 'Spotify', `${type} token request failed: ${e instanceof Error ? e.message : String(e)}`);
                 }
                 if (this.config.externalAuthUrl) {
                     try {
                         const res = await http1makeRequest(this.config.externalAuthUrl, {
-                            disableBodyCompression: true
+                            disableBodyCompression: true,
+                            signal
                         });
+                        if (signal.aborted)
+                            return false;
                         const body = res.body;
                         if (res.statusCode === 200 && body.accessToken) {
                             this.anonymousToken = body.accessToken;
@@ -388,6 +410,8 @@ export default class SpotifySource {
                         }
                     }
                     catch (e) {
+                        if (signal.aborted)
+                            return false;
                         logger('debug', 'Spotify', `External auth refresh failed: ${e instanceof Error ? e.message : String(e)}`);
                     }
                 }
@@ -395,6 +419,8 @@ export default class SpotifySource {
             return false;
         }
         catch (e) {
+            if (signal.aborted)
+                return false;
             logger('error', 'Spotify', `Exception during ${type} refresh: ${e instanceof Error ? e.message : String(e)}`);
             return false;
         }
@@ -404,12 +430,17 @@ export default class SpotifySource {
      * @public
      */
     cleanup() {
+        this.refreshController.abort();
         for (const timer of this.tokenRefreshTimers.values()) {
             clearTimeout(timer);
         }
         this.tokenRefreshTimers.clear();
         this.inFlightResolves.clear();
         this.inFlightTrackUrls.clear();
+    }
+    async dispose() {
+        this.cleanup();
+        await Promise.allSettled(this.refreshPromises.values());
     }
     /**
      * Unified HTTP client for executing Spotify API calls.

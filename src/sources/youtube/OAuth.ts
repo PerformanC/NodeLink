@@ -8,6 +8,7 @@
  * @module YouTubeOAuth
  */
 import process from 'node:process'
+import { setTimeout as delay } from 'node:timers/promises'
 
 import type CredentialManager from '../../managers/credentialManager.ts'
 import type { NodelinkConfig } from '../../typings/config/config.types.ts'
@@ -51,6 +52,8 @@ export default class OAuth implements IOAuth {
   accessToken: string | null
   /** Epoch timestamp in milliseconds when the in-memory token expires. */
   tokenExpiry: number
+  private readonly controller = new AbortController()
+  private tokenRequest?: Promise<string | null>
 
   /**
    * Creates an OAuth helper bound to the current runtime configuration.
@@ -117,6 +120,7 @@ export default class OAuth implements IOAuth {
    */
   async getAccessToken(): Promise<string | null> {
     if (
+      this.controller.signal.aborted ||
       !this.refreshToken.length ||
       (this.refreshToken.length === 1 && this.refreshToken[0] === '')
     ) {
@@ -126,6 +130,14 @@ export default class OAuth implements IOAuth {
     if (this.accessToken && Date.now() < this.tokenExpiry) {
       return this.accessToken
     }
+    this.tokenRequest ??= this.requestAccessToken().finally(() => {
+      this.tokenRequest = undefined
+    })
+    return this.tokenRequest
+  }
+
+  private async requestAccessToken(): Promise<string | null> {
+    const { signal } = this.controller
 
     const cachedToken = this.nodelink.credentialManager?.get('yt_access_token')
     if (typeof cachedToken === 'string' && cachedToken.length > 0) {
@@ -159,10 +171,12 @@ export default class OAuth implements IOAuth {
                 client_secret: CLIENT_SECRET,
                 refresh_token: currentToken,
                 grant_type: 'refresh_token'
-              }
+              },
+              signal
             }
           )
 
+          if (signal.aborted) return null
           const response = (body ?? {}) as YouTubeOAuthTokenResponse
           if (
             !error &&
@@ -181,7 +195,12 @@ export default class OAuth implements IOAuth {
           }
         } catch {}
 
-        await new Promise((resolve) => setTimeout(resolve, 2000))
+        if (signal.aborted) return null
+        try {
+          await delay(2000, undefined, { signal })
+        } catch {
+          return null
+        }
       }
 
       this.currentTokenIndex =
@@ -192,6 +211,12 @@ export default class OAuth implements IOAuth {
     this.accessToken = null
     this.tokenExpiry = 0
     return null
+  }
+
+  cleanup(): void {
+    this.controller.abort()
+    this.accessToken = null
+    this.tokenExpiry = 0
   }
 
   /**

@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import crypto from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { PassThrough } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 import BlowfishCBC from '../decrypters/blowfish-cbc.js';
 import { encodeTrack, getBestMatch, logger, makeRequest } from '../utils.js';
 /**
@@ -644,7 +645,15 @@ export default class DeezerSource {
      * @returns Decrypted stream payload, or a structured exception.
      */
     async loadStream(decodedTrack, url, _format, additionalData) {
+        const playerSignal = additionalData?.signal instanceof AbortSignal
+            ? additionalData.signal
+            : undefined;
+        const controller = new AbortController();
+        const signal = playerSignal
+            ? AbortSignal.any([controller.signal, playerSignal])
+            : controller.signal;
         try {
+            signal.throwIfAborted();
             const streamData = this.getAdditionalData(additionalData);
             if (!streamData.SNG_ID) {
                 return this.createException('Deezer stream metadata is missing the song identifier.', 'fault');
@@ -689,13 +698,16 @@ export default class DeezerSource {
             const response = await makeRequest(url, {
                 method: 'GET',
                 streamOnly: true,
+                signal,
                 headers
             });
-            if (response.error ||
+            if (signal.aborted ||
+                response.error ||
                 (response.statusCode !== 200 && response.statusCode !== 206) ||
                 !response.stream) {
                 ;
                 response.stream?.destroy();
+                signal.throwIfAborted();
                 const message = response.error ??
                     `Request failed with status ${response.statusCode ?? 'unknown'}`;
                 return this.createException(message, 'fault', 'Upstream');
@@ -739,9 +751,18 @@ export default class DeezerSource {
             const cooperativeYieldBytes = 32 * 1024;
             const cancel = () => {
                 cancelled = true;
+                signal.removeEventListener('abort', onAbort);
+                outputStream.off('close', cancel);
+                outputStream.off('error', cancel);
+                controller.abort();
                 sourceStream?.destroy();
                 sourceStream = undefined;
             };
+            const onAbort = () => {
+                cancel();
+                outputStream.destroy();
+            };
+            signal.addEventListener('abort', onAbort, { once: true });
             outputStream.once('close', cancel);
             outputStream.once('error', cancel);
             const waitForDrain = () => new Promise((resolve) => {
@@ -786,6 +807,7 @@ export default class DeezerSource {
                             const resumed = await makeRequest(url, {
                                 method: 'GET',
                                 streamOnly: true,
+                                signal,
                                 headers: {
                                     Range: `bytes=${offset}-`,
                                     'accept-encoding': 'identity'
@@ -932,9 +954,9 @@ export default class DeezerSource {
                         }
                         if (retriesWithoutStableProgress < retryDelays.length) {
                             const baseDelay = retryDelays[retriesWithoutStableProgress++] ?? 250;
-                            const delay = Math.round(baseDelay * (0.75 + Math.random() * 0.5));
-                            logger('debug', 'Sources', `Deezer stream connection interrupted for track ${decodedTrack.title} at byte ${rangeStart + bytesReceived}: ${streamError.message}. Retrying at aligned boundary in ${delay}ms (attempt ${retriesWithoutStableProgress}/${retryDelays.length})...`);
-                            await new Promise((resolve) => setTimeout(resolve, delay));
+                            const retryDelay = Math.round(baseDelay * (0.75 + Math.random() * 0.5));
+                            logger('debug', 'Sources', `Deezer stream connection interrupted for track ${decodedTrack.title} at byte ${rangeStart + bytesReceived}: ${streamError.message}. Retrying at aligned boundary in ${retryDelay}ms (attempt ${retriesWithoutStableProgress}/${retryDelays.length})...`);
+                            await delay(retryDelay, undefined, { signal }).catch(() => { });
                             continue;
                         }
                         logger('error', 'Sources', `Error in Deezer source stream for track ${decodedTrack.title}: ${streamError.message}`);
@@ -942,8 +964,6 @@ export default class DeezerSource {
                         return;
                     }
                 }
-                outputStream.removeListener('close', cancel);
-                outputStream.removeListener('error', cancel);
                 if (cancelled || outputStream.destroyed)
                     return;
                 if (remainder.length > 0) {
@@ -974,6 +994,8 @@ export default class DeezerSource {
             return { stream: outputStream };
         }
         catch (error) {
+            if (signal.aborted)
+                return this.createException('Deezer playback cancelled', 'common');
             logger('error', 'Sources', `Failed to load Deezer stream for ${decodedTrack.identifier}: ${this.getErrorMessage(error)}`);
             return this.createException(this.getErrorMessage(error), 'fault');
         }

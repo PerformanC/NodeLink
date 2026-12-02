@@ -726,7 +726,8 @@ export default class SongLinkSource {
         const sourceConfig = this.nodelink.options.sources[sourceName];
         if (!sourceConfig?.enabled)
             return false;
-        return !!this.nodelink.sources.getSource(sourceName);
+        return (this.nodelink.sources.hasSource?.(sourceName) ??
+            Boolean(this.nodelink.sources.getSource(sourceName)));
     }
     /**
      * Attaches Song.link metadata to resolved results.

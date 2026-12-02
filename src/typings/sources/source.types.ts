@@ -4,7 +4,6 @@
  */
 
 import type { Readable } from 'node:stream'
-import type { Worker as NodeWorker } from 'node:worker_threads'
 import type {
   StatsMetricsPayload,
   StatsSnapshot,
@@ -22,52 +21,76 @@ import type { SourceHealthMetricPayload } from './sourceHealth.types.ts'
 export type { SourceHealthMetricPayload } from './sourceHealth.types.ts'
 
 /**
- * Frame type identifier for socket communication protocol
- * @public
- */
-export enum FrameType {
-  /** Data chunk frame (0) - contains payload data */
-  DATA = 0,
-  /** End frame (1) - signals completion of transmission */
-  END = 1,
-  /** Error frame (2) - contains error message */
-  ERROR = 2,
-  /** Chat action frame (3) - contains live chat actions */
-  CHAT_ACTION = 3,
-  /** Binary result frame (4) - contains v8 serialized binary payload */
-  BINARY = 4,
-  /** Hello frame (5) - worker handshake */
-  HELLO = 5,
-  /** Task frame (6) - master to worker task dispatch */
-  TASK = 6
-}
-
-/**
  * Configuration for specialized source worker cluster
  * @public
  */
 export interface SourceWorkerConfig {
-  /** Number of micro-workers to spawn per source worker */
+  maxConcurrentTasks?: number
+  maxConcurrentStreams?: number
+  maxQueuedTasks?: number
+  eventLoopResolutionMs?: number
+  lifecycle?: SourceLifecycleConfig
+  /** Legacy setting accepted during migration. Worker threads are disabled. */
   microWorkers?: number
-  /** Maximum tasks per micro-worker before queuing */
+  /** Legacy alias for maxConcurrentTasks. */
   tasksPerWorker?: number
-  /** Queue/load threshold per active micro-worker to trigger scaling up */
+  /** Load threshold per source process before scaling up. */
   scaleUpThreshold?: number
   /** Minimum milliseconds between scale-up operations */
   scaleCooldownMs?: number
-  /** Whether to suppress debug/info logs from micro-workers */
+  /** Whether to suppress debug and info logs from source processes. */
   silentLogs?: boolean
 }
 
-/**
- * Extended Worker with load tracking properties
- * @public
- */
-export interface MicroWorker extends NodeWorker {
-  /** Whether the worker is ready to receive tasks */
-  ready: boolean
-  /** Current number of active tasks on this worker */
-  load: number
+export interface SourceLifecycleConfig {
+  pinned?: string[]
+  prewarm?: string[]
+  idleMs?: number
+  maxPreparing?: number
+  maxPending?: number
+  maxActivePerProvider?: number
+  backoffMs?: number
+  minAvailableMemoryMb?: number
+}
+
+export interface SourceRuntimeSnapshot {
+  activeTasks: number
+  queuedTasks: number
+  streams: number
+  memory: NodeJS.MemoryUsage
+  cpuUserMs: number
+  cpuSystemMs: number
+  eventLoopUtilization: number
+  eventLoopDelayP99Ms: number
+  taskTimings: Partial<
+    Record<
+      TaskType,
+      {
+        count: number
+        queueMeanMs: number
+        queueP99Ms: number
+        executionMeanMs: number
+        executionP99Ms: number
+      }
+    >
+  >
+  lifecycle: {
+    sources: Array<{
+      name: string
+      state: 'cold' | 'prewarming' | 'warm' | 'draining' | 'backoff'
+      active: number
+      pinned: boolean
+      setupCount: number
+      setupFailures: number
+      setupDurationMs: number
+      prewarmCount: number
+      disposalCount: number
+      lastDemandPreparationMs: number
+    }>
+    preparing: number
+    pending: number
+    skippedProbes: number
+  }
 }
 
 /**
@@ -686,6 +709,7 @@ export interface SourceStreamCapabilities {
  * @public
  */
 export interface SourceInstance {
+  dispose?: () => Promise<void> | void
   /** Declarative stream capabilities for transport routing. */
   streamCapabilities?: SourceStreamCapabilities
   /** Called once during initialization; returns true if ready. */
@@ -792,6 +816,8 @@ export interface WorkerNodeLink {
  * @public
  */
 export interface SourceManager {
+  hasSource?: (name: string) => boolean
+  withSourceLease?: <T>(name: string, operation: () => Promise<T>) => Promise<T>
   /** Resolve URL to track(s) */
   resolve: (url: string) => Promise<SourceResult>
   /** Search for tracks */
@@ -832,7 +858,7 @@ export interface SourceManager {
   /** Load sources from folder */
   loadFolder: () => Promise<void>
   /** Run a lightweight case from the provider's declarative source tests. */
-  runHealthProbe: (sourceName: string) => Promise<void>
+  runHealthProbe: (sourceName: string) => Promise<void | false>
   /** List providers with a lightweight declarative health case. */
   getHealthProbeSources: () => string[]
   /** Primary source instances keyed by source name */

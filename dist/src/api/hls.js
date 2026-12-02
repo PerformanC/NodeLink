@@ -1,5 +1,4 @@
 import { Buffer } from 'node:buffer';
-import { buildPlaylist, computeSessionId, HLSServer } from '../playback/hls/HLSServer.js';
 import { decodeTrack, logger, sendErrorResponse } from '../utils.js';
 /**
  * Standard CORS headers attached to all HLS responses.
@@ -67,6 +66,7 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
         pathname.endsWith('/segment')) {
         action = 'segment';
     }
+    const { buildPlaylist, computeSessionId, HLSServer } = await import('../playback/hls/HLSServer.js');
     const hlsServer = HLSServer.getInstance();
     const rawTrack = parsedUrl.searchParams.get('encodedTrack') ??
         parsedUrl.searchParams.get('track');

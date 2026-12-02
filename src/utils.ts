@@ -6,6 +6,7 @@ import http2 from 'node:http2'
 import https from 'node:https'
 import os from 'node:os'
 import path from 'node:path'
+import { addAbortSignal, type Readable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import { URL } from 'node:url'
 import util from 'node:util'
@@ -1961,6 +1962,9 @@ async function _internalHttp1Request(
         finalStream = res.pipe(zlib.createInflate())
       }
 
+      if (signal && finalStream !== res)
+        addAbortSignal(signal, finalStream as Readable)
+
       let cleanupBody: (() => void) | undefined
       const responseErrorHandler = (err: Error) => {
         cleanupBody?.()
@@ -2203,12 +2207,14 @@ async function makeRequest(
     body,
     timeout = Math.max(1, options?.timeout ?? 30000),
     streamOnly = false,
+    signal,
     disableBodyCompression = false,
     maxRedirects = DEFAULT_MAX_REDIRECTS,
     maxResponseBodyBytes = DEFAULT_MAX_RESPONSE_BODY_BYTES,
     _redirectsFollowed = 0
   } = options
 
+  signal?.throwIfAborted()
   const finalNodeLink = nodelink || runtime.nodelink
   const logId = crypto.randomBytes(4).toString('hex')
   if (loggingConfig.debug?.network) {
@@ -2292,6 +2298,10 @@ async function makeRequest(
       if (responseHeadersReceived || fallbackStarted) return
       fallbackStarted = true
       releaseStream()
+      if (signal?.aborted) {
+        reject(signal.reason)
+        return
+      }
       if (isProtocolOrAlpnFailure(error)) {
         try {
           const url = new URL(urlString)
@@ -2303,6 +2313,7 @@ async function makeRequest(
 
     const trySendHttp2Request = (retryCount = 0): void => {
       try {
+        signal?.throwIfAborted()
         currentUrl = new URL(urlString)
         pooledEntry = getOrCreateHttp2Session(currentUrl.origin, localAddress)
         session = pooledEntry.session
@@ -2410,6 +2421,10 @@ async function makeRequest(
           releaseStream()
           if (responseHeadersReceived) return
           if (!reqClosed) reqClosed = true
+          if (signal?.aborted) {
+            handleHttp2Failure(err)
+            return
+          }
           if (isRetryableHttp2Error(err) && retryCount < 2) {
             if (pooledEntry) {
               pooledEntry.closed = true
@@ -2514,6 +2529,9 @@ async function makeRequest(
           else if (encoding === 'deflate')
             responseStream = req.pipe(zlib.createInflate())
 
+          if (signal && responseStream !== req)
+            addAbortSignal(signal, responseStream as Readable)
+
           if (streamOnly) {
             responseStream.on('end', releaseStream)
             responseStream.on('error', releaseStream)
@@ -2587,6 +2605,7 @@ async function makeRequest(
           }
         })
 
+        if (signal) addAbortSignal(signal, req)
         if (body && !['GET', 'HEAD'].includes(method)) {
           if (Buffer.isBuffer(body) || body instanceof Uint8Array) {
             req.end(Buffer.from(body))

@@ -1,9 +1,4 @@
 import { Buffer } from 'node:buffer'
-import {
-  buildPlaylist,
-  computeSessionId,
-  HLSServer
-} from '../playback/hls/HLSServer.ts'
 import type {
   ApiNodelinkServer,
   ApiRequest,
@@ -107,6 +102,9 @@ async function handler(
     action = 'segment'
   }
 
+  const { buildPlaylist, computeSessionId, HLSServer } = await import(
+    '../playback/hls/HLSServer.ts'
+  )
   const hlsServer = HLSServer.getInstance()
 
   const rawTrack =

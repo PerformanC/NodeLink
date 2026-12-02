@@ -903,6 +903,7 @@ export default class YouTubeSource {
     oauth;
     /** Interval handle for periodic visitor data refresh, or `null` when not running. */
     visitorDataInterval;
+    visitorDataController = new AbortController();
     /** Interval handle to clear failingClientsByTrack periodically. */
     failingClientsInterval;
     /** Cipher/signature decryption manager shared across all innertube clients. */
@@ -1089,6 +1090,7 @@ export default class YouTubeSource {
      */
     cleanup() {
         logger('info', 'YouTube', 'Cleaning up YouTube source...');
+        this.visitorDataController.abort();
         for (const [, cancelSignal] of this.activeStreams.entries()) {
             cancelSignal.aborted = true;
         }
@@ -1112,10 +1114,12 @@ export default class YouTubeSource {
             clearInterval(this.failingClientsInterval);
             this.failingClientsInterval = null;
         }
-        if (this.oauth)
-            this.oauth.cleanup?.();
-        this.cipherManager?.cleanup?.();
+        this.oauth?.cleanup();
+        this.cipherManager.cleanup();
         this.failingClientsByTrack.clear();
+    }
+    dispose() {
+        this.cleanup();
     }
     /**
      * Aborts all SABR streams for a guild (called on player destroy to stop
@@ -1150,14 +1154,20 @@ export default class YouTubeSource {
      * @internal
      */
     async _fetchVisitorData() {
+        const { signal } = this.visitorDataController;
+        if (signal.aborted)
+            return;
         const proxy = this.getProxy();
         try {
             const { body, error, statusCode } = await http1makeRequest('https://music.youtube.com/sw.js_data', {
                 method: 'GET',
                 responseType: 'buffer',
                 disableBodyCompression: true,
-                proxy
+                proxy,
+                signal
             });
+            if (signal.aborted)
+                return;
             if (!error && statusCode === 200) {
                 const text = body.toString('utf-8');
                 const json = text.slice(text.indexOf('\n') + 1);
@@ -1173,6 +1183,8 @@ export default class YouTubeSource {
             }
         }
         catch (error) {
+            if (signal.aborted)
+                return;
             logger('debug', 'YouTube', `sw.js_data endpoint failed: ${error.message}`);
         }
         try {
@@ -1180,8 +1192,11 @@ export default class YouTubeSource {
                 method: 'POST',
                 body: { context: this.clients.Web?.getClient(this.ytContext) },
                 disableBodyCompression: true,
-                proxy
+                proxy,
+                signal
             });
+            if (signal.aborted)
+                return;
             const visitorData = body?.responseContext?.visitorData;
             if (!error &&
                 statusCode === 200 &&
@@ -1195,6 +1210,8 @@ export default class YouTubeSource {
             }
         }
         catch (error) {
+            if (signal.aborted)
+                return;
             logger('warn', 'YouTube', `Error refreshing visitor data: ${error.message}`);
         }
     }
@@ -2289,9 +2306,9 @@ export default class YouTubeSource {
                 sourcesConfig[name]?.enabled &&
                 (name !== 'tidal' ||
                     sourcesConfig.tidal?.hifiApis?.some((api) => /^https?:\/\//i.test(api))) &&
-                source &&
-                !!source.search &&
-                !!source.getTrackUrl);
+                (source
+                    ? !!source.search && !!source.getTrackUrl
+                    : this.nodelink.sources?.hasSource?.(name)));
         });
         if (fallbackOrder.length === 0)
             return null;

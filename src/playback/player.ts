@@ -1458,7 +1458,8 @@ export class Player {
     }
 
     signal?.throwIfAborted()
-    if (signal && extraData.youtubePlayback) extraData.signal = signal
+    if (signal && (extraData.youtubePlayback || track.sourceName === 'deezer'))
+      extraData.signal = signal
     const fetched = await this.nodelink.sources.getTrackStream(
       track,
       resolvedUrlData.url as string,

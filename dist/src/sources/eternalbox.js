@@ -266,21 +266,26 @@ export default class EternalboxSource {
             const maxReconnects = this.config.maxReconnects ?? 0;
             const reconnectDelayMs = this.config.reconnectDelayMs ?? 1000;
             const allowInfinite = maxReconnects === 0;
+            const abort = new AbortController();
+            let reconnectTimer;
             const cleanupCurrent = () => {
                 if (currentStream && !currentStream.destroyed)
                     currentStream.destroy();
                 currentStream = null;
             };
             const scheduleReconnect = () => {
-                if (stopped)
+                if (stopped || reconnectTimer)
                     return;
                 if (!allowInfinite && reconnects >= maxReconnects) {
                     out.end();
                     return;
                 }
                 reconnects += 1;
-                setTimeout(() => {
+                reconnectTimer = setTimeout(() => {
+                    reconnectTimer = undefined;
                     startRequest().catch((err) => {
+                        if (stopped)
+                            return;
                         logger('error', 'Eternalbox', `Reconnect failed: ${err.message}`);
                         scheduleReconnect();
                     });
@@ -292,14 +297,21 @@ export default class EternalboxSource {
                 const response = await http1makeRequest(url, {
                     method: 'GET',
                     streamOnly: true,
-                    headers
+                    headers,
+                    signal: abort.signal
                 });
-                if (!response.stream ||
+                const responseStream = response.stream;
+                if (stopped) {
+                    responseStream?.destroy();
+                    return;
+                }
+                if (!responseStream ||
                     (response.statusCode && response.statusCode >= 400)) {
+                    responseStream?.destroy();
                     throw new Error(`Stream request failed with status ${response.statusCode}`);
                 }
                 lastHeaders = response.headers || null;
-                currentStream = response.stream;
+                currentStream = responseStream;
                 currentStream.pipe(out, { end: false });
                 currentStream.on('end', () => {
                     cleanupCurrent();
@@ -311,15 +323,19 @@ export default class EternalboxSource {
                     scheduleReconnect();
                 });
             };
-            out.on('close', () => {
+            const stop = () => {
+                if (stopped)
+                    return;
                 stopped = true;
+                clearTimeout(reconnectTimer);
+                abort.abort();
                 cleanupCurrent();
-            });
-            out.on('error', () => {
-                stopped = true;
-                cleanupCurrent();
-            });
+            };
+            out.once('close', stop);
+            out.once('error', stop);
             startRequest().catch((err) => {
+                if (stopped)
+                    return;
                 logger('error', 'Eternalbox', `Failed to load stream: ${err.message}`);
                 scheduleReconnect();
             });
@@ -631,14 +647,17 @@ export default class EternalboxSource {
     async _fetchSpotifyInfo(id) {
         if (!this.config.enrichSpotify)
             return null;
-        const spotify = this.nodelink.sources?.getSource('spotify');
-        if (!spotify || typeof spotify._apiRequest !== 'function')
-            return null;
-        try {
-            await spotify.setup?.();
-            if (!spotify.accessToken)
+        const sources = this.nodelink.sources;
+        const fetch = async () => {
+            const spotify = sources?.getSource('spotify');
+            if (!spotify || typeof spotify._apiRequest !== 'function')
                 return null;
-            return await spotify._apiRequest(`/tracks/${id}`);
+            return spotify._apiRequest(`/tracks/${id}`);
+        };
+        try {
+            return await (sources?.withSourceLease
+                ? sources.withSourceLease('spotify', fetch)
+                : fetch());
         }
         catch {
             return null;

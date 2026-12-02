@@ -161,6 +161,8 @@ export default class SegmentFetcher {
             timeout: 15000
         });
         if (error || (statusCode !== 200 && statusCode !== 206)) {
+            const responseStream = stream;
+            responseStream?.destroy();
             if (statusCode === 403) {
                 logger('warn', 'SegmentFetcher', `Segment 403 Forbidden: ${url.substring(0, 100)}...`);
             }

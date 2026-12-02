@@ -91,7 +91,7 @@ export interface SponsorBlockSegment {
  * @public
  */
 export interface HttpRequestOptions {
-  /** Cancels an HTTP/1 request and its response body. */
+  /** Cancels the request and its response body. */
   signal?: AbortSignal
   /** HTTP method (GET, POST, etc.). */
   method?: string

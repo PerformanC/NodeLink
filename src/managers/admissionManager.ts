@@ -305,6 +305,7 @@ export default class AdmissionManager {
    * @returns Whether the connection may proceed; call releaseConnection on close.
    */
   admitConnection(rawAddress?: string | null): boolean {
+    if (!this.config.enabled) return true
     if (!this.trustedProxies.contains(rawAddress)) {
       if (this.isIpBlocked(rawAddress)) return false
       return this.incrementActiveSockets(rawAddress)
@@ -331,6 +332,7 @@ export default class AdmissionManager {
    * @param rawAddress - Peer address.
    */
   releaseConnection(rawAddress?: string | null): void {
+    if (!this.config.enabled) return
     if (!this.trustedProxies.contains(rawAddress)) {
       this.decrementActiveSockets(rawAddress)
       return
@@ -387,6 +389,7 @@ export default class AdmissionManager {
    * @param rawAddress - Remote IP address.
    */
   incrementActiveSockets(rawAddress?: string | null): boolean {
+    if (!this.config.enabled) return true
     const ip = this._normalizeIp(rawAddress)
     if (!ip) return true
 
@@ -412,6 +415,7 @@ export default class AdmissionManager {
    * @param rawAddress - Remote IP address.
    */
   decrementActiveSockets(rawAddress?: string | null): void {
+    if (!this.config.enabled) return
     const ip = this._normalizeIp(rawAddress)
     if (!ip) return
 

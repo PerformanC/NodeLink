@@ -1053,6 +1053,7 @@ export default class YouTubeSource implements SourceVariantHandler {
 
   /** Interval handle for periodic visitor data refresh, or `null` when not running. */
   private visitorDataInterval: ReturnType<typeof setInterval> | null
+  private readonly visitorDataController = new AbortController()
 
   /** Interval handle to clear failingClientsByTrack periodically. */
   private failingClientsInterval: ReturnType<typeof setInterval> | null
@@ -1305,6 +1306,7 @@ export default class YouTubeSource implements SourceVariantHandler {
    */
   cleanup(): void {
     logger('info', 'YouTube', 'Cleaning up YouTube source...')
+    this.visitorDataController.abort()
 
     for (const [, cancelSignal] of this.activeStreams.entries()) {
       cancelSignal.aborted = true
@@ -1330,9 +1332,13 @@ export default class YouTubeSource implements SourceVariantHandler {
       this.failingClientsInterval = null
     }
 
-    if (this.oauth) (this.oauth as { cleanup?: () => void }).cleanup?.()
-    ;(this.cipherManager as { cleanup?: () => void })?.cleanup?.()
+    this.oauth?.cleanup()
+    this.cipherManager.cleanup()
     this.failingClientsByTrack.clear()
+  }
+
+  dispose(): void {
+    this.cleanup()
   }
 
   /**
@@ -1365,6 +1371,8 @@ export default class YouTubeSource implements SourceVariantHandler {
    * @internal
    */
   private async _fetchVisitorData(): Promise<void> {
+    const { signal } = this.visitorDataController
+    if (signal.aborted) return
     const proxy = this.getProxy()
 
     try {
@@ -1374,9 +1382,11 @@ export default class YouTubeSource implements SourceVariantHandler {
           method: 'GET',
           responseType: 'buffer',
           disableBodyCompression: true,
-          proxy
+          proxy,
+          signal
         }
       )
+      if (signal.aborted) return
       if (!error && statusCode === 200) {
         const text = (body as Buffer).toString('utf-8')
         const json = text.slice(text.indexOf('\n') + 1)
@@ -1395,6 +1405,7 @@ export default class YouTubeSource implements SourceVariantHandler {
         }
       }
     } catch (error) {
+      if (signal.aborted) return
       logger(
         'debug',
         'YouTube',
@@ -1409,9 +1420,11 @@ export default class YouTubeSource implements SourceVariantHandler {
           method: 'POST',
           body: { context: this.clients.Web?.getClient(this.ytContext) },
           disableBodyCompression: true,
-          proxy
+          proxy,
+          signal
         }
       )
+      if (signal.aborted) return
       const visitorData = (
         body as { responseContext?: { visitorData?: string } }
       )?.responseContext?.visitorData
@@ -1427,6 +1440,7 @@ export default class YouTubeSource implements SourceVariantHandler {
         logger('warn', 'YouTube', 'Failed to refresh visitorData via guide.')
       }
     } catch (error) {
+      if (signal.aborted) return
       logger(
         'warn',
         'YouTube',
@@ -3041,9 +3055,9 @@ export default class YouTubeSource implements SourceVariantHandler {
           sourcesConfig.tidal?.hifiApis?.some((api) =>
             /^https?:\/\//i.test(api)
           )) &&
-        source &&
-        !!source.search &&
-        !!source.getTrackUrl
+        (source
+          ? !!source.search && !!source.getTrackUrl
+          : this.nodelink.sources?.hasSource?.(name))
       )
     })
 
