@@ -114,8 +114,14 @@ export class SourceLifecycle {
       Math.min(5000, this.idleMs)
     ).unref()
 
+    const prewarmAll = this.options.prewarm?.includes('*') === true
     for (const slot of this.slots.values()) {
-      if (!slot.pinned && !this.options.prewarm?.includes(slot.name)) continue
+      if (
+        !slot.pinned &&
+        !prewarmAll &&
+        !this.options.prewarm?.includes(slot.name)
+      )
+        continue
       void this.prepare(slot.name, undefined, true).catch((error: unknown) => {
         this.onError(slot.name, error)
       })
@@ -142,7 +148,7 @@ export class SourceLifecycle {
     const start = performance.now()
     let preparation = this.pending.get(slot)
     if (!slot.pending) {
-      if (this.queue.length >= this.maxPending)
+      if (!speculative && this.queue.length >= this.maxPending)
         throw new Error('Source preparation queue is full')
       const { promise, resolve, reject } = Promise.withResolvers<SourceInstance>()
       // Prevent unhandled rejections if all waiters abort before settlement.

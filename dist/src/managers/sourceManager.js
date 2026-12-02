@@ -696,32 +696,32 @@ export default class SourcesManager {
      * @public
      */
     async getTrackUrl(track, itag, isRecovering, isUpscaling) {
+        const swm = this.nodelink.sourceWorkerManager;
+        if (swm?.execute && swm.hasAvailableWorkers) {
+            try {
+                const start = performance.now();
+                const workerResult = await swm.execute('getTrackUrl', {
+                    track,
+                    itag,
+                    isRecovering,
+                    isUpscaling
+                });
+                if (workerResult) {
+                    const duration = (performance.now() - start).toFixed(1);
+                    logger('debug', 'Sources', `Resolved getTrackUrl for '${track.sourceName}' via SourceWorker in ${duration}ms (${track.title || track.identifier || 'unknown'})`);
+                    return workerResult;
+                }
+            }
+            catch (err) {
+                logger('warn', 'Sources', `Source worker getTrackUrl failed for ${track.sourceName}, falling back to local: ${err.message}`);
+            }
+        }
         return this.withSourceLease(track.sourceName, async () => {
             const instance = this.getSource(track.sourceName);
             if (!instance?.getTrackUrl) {
                 throw new Error(`Source ${track.sourceName} not found or does not support getTrackUrl`);
             }
             const sourceGetTrackUrl = instance.getTrackUrl;
-            const swm = this.nodelink.sourceWorkerManager;
-            if (swm?.execute && swm.hasAvailableWorkers) {
-                try {
-                    const start = performance.now();
-                    const workerResult = await swm.execute('getTrackUrl', {
-                        track,
-                        itag,
-                        isRecovering,
-                        isUpscaling
-                    });
-                    if (workerResult) {
-                        const duration = (performance.now() - start).toFixed(1);
-                        logger('debug', 'Sources', `Resolved getTrackUrl for '${track.sourceName}' via SourceWorker in ${duration}ms (${track.title || track.identifier || 'unknown'})`);
-                        return workerResult;
-                    }
-                }
-                catch (err) {
-                    logger('warn', 'Sources', `Source worker getTrackUrl failed for ${track.sourceName}, falling back to local: ${err.message}`);
-                }
-            }
             const activeSources = this.resolvingSources.getStore();
             if (activeSources?.has(instance)) {
                 return {
@@ -791,116 +791,113 @@ export default class SourcesManager {
      * @public
      */
     async getTrackStream(track, url, protocol, additionalData) {
+        const normalizedAdditionalData = {
+            ...(additionalData ?? {})
+        };
+        if (typeof normalizedAdditionalData.startTime === 'number' &&
+            typeof normalizedAdditionalData.position !== 'number') {
+            normalizedAdditionalData.position = normalizedAdditionalData.startTime;
+        }
+        if (typeof normalizedAdditionalData.position === 'number' &&
+            typeof normalizedAdditionalData.startTime !== 'number') {
+            normalizedAdditionalData.startTime = normalizedAdditionalData.position;
+        }
+        const transportConfig = this.nodelink.options?.cluster?.streamTransport;
+        const swm = this.nodelink.sourceWorkerManager;
+        if (normalizedAdditionalData.__fromSourceWorkerTransport !== true &&
+            normalizedAdditionalData.__disableStreamTransport !== true &&
+            swm?.hasAvailableWorkers) {
+            const route = resolveStreamTransportRoute(transportConfig, {
+                track,
+                protocol,
+                additionalData: normalizedAdditionalData,
+                capabilities: this.getSource(track.sourceName)?.streamCapabilities
+            });
+            if (route.transport === 'direct' && transportConfig?.enabled) {
+                logger('debug', 'StreamTransport', `Direct stream for '${track.title}' (${track.sourceName}) [rule=${route.ruleName}, codec=${route.codec}, protocol=${protocol || 'unknown'}]`);
+            }
+            if (route.transport === 'worker') {
+                const maxConcurrent = transportConfig?.limits?.maxConcurrentTransports ?? 0;
+                const onUnavailable = transportConfig?.fallback?.onWorkerUnavailable ?? 'direct';
+                if (maxConcurrent > 0 && this.activeTransportCount >= maxConcurrent) {
+                    if (onUnavailable === 'error') {
+                        return {
+                            exception: {
+                                message: `StreamTransport concurrency limit reached (${maxConcurrent}).`
+                            }
+                        };
+                    }
+                    logger('warn', 'StreamTransport', `Concurrency limit (${maxConcurrent}) reached for '${track.title}', falling back to direct stream.`);
+                }
+                else {
+                    const server = await this.getTransportServer(transportConfig?.limits?.maxGlobalReserveBytes, transportConfig?.fallback?.handshakeTimeoutMs);
+                    const playerId = String(normalizedAdditionalData.guildId ??
+                        normalizedAdditionalData.playerId ??
+                        track.identifier);
+                    const session = server.createStreamSession({
+                        playerId,
+                        watermarks: {
+                            lowWatermark: route.watermarks.lowWatermarkBytes,
+                            targetWatermark: route.watermarks.targetWatermarkBytes,
+                            highWatermark: route.watermarks.highWatermarkBytes
+                        }
+                    });
+                    const tokenCopy = Buffer.from(session.securityTokenBytes);
+                    session.securityTokenBytes.fill(0);
+                    this.activeTransportCount++;
+                    session.stream.once('close', () => {
+                        this.activeTransportCount = Math.max(0, this.activeTransportCount - 1);
+                        void swm
+                            .execute('cancelStreamTransport', { streamIdHex: session.streamIdHex }, { timeoutMs: 3000 })
+                            .catch(() => { });
+                    });
+                    const serializableExtra = {};
+                    for (const [key, value] of Object.entries(normalizedAdditionalData)) {
+                        if (typeof value !== 'function' && !(value instanceof AbortSignal))
+                            serializableExtra[key] = value;
+                    }
+                    serializableExtra.__fromSourceWorkerTransport = true;
+                    try {
+                        const workerRes = await swm.execute('startStreamTransport', {
+                            track,
+                            url,
+                            protocol,
+                            additionalData: serializableExtra,
+                            outputMode: route.output,
+                            transportSocketPath: session.socketPath,
+                            streamIdBytes: session.streamIdBytes,
+                            securityTokenBytes: tokenCopy,
+                            artificialDelayMs: typeof normalizedAdditionalData.artificialDelayMs === 'number'
+                                ? normalizedAdditionalData.artificialDelayMs
+                                : undefined
+                        }, { timeoutMs: 15000 });
+                        tokenCopy.fill(0);
+                        logger('debug', 'StreamTransport', `Routed '${track.title}' (${track.sourceName}) via rule '${route.ruleName}' [output=${route.output}, profile=${route.bufferProfile}, streamId=${session.streamIdHex}]`);
+                        return {
+                            stream: session.stream,
+                            type: workerRes?.type || protocol
+                        };
+                    }
+                    catch (err) {
+                        tokenCopy.fill(0);
+                        session.cancel();
+                        const errMsg = err instanceof Error ? err.message : String(err);
+                        if (onUnavailable === 'error') {
+                            return {
+                                exception: {
+                                    message: `Source Worker transport failed: ${errMsg}`
+                                }
+                            };
+                        }
+                        logger('warn', 'StreamTransport', `Source Worker transport failed for '${track.title}' [streamId=${session.streamIdHex}], falling back to direct stream: ${errMsg}`);
+                    }
+                }
+            }
+        }
         return this.withSourceLease(track.sourceName, async () => {
             const instance = this.getSource(track.sourceName);
             if (!instance?.loadStream) {
                 throw new Error(`Source ${track.sourceName} not found or does not support loadStream`);
-            }
-            const normalizedAdditionalData = {
-                ...(additionalData ?? {})
-            };
-            if (typeof normalizedAdditionalData.startTime === 'number' &&
-                typeof normalizedAdditionalData.position !== 'number') {
-                normalizedAdditionalData.position = normalizedAdditionalData.startTime;
-            }
-            if (typeof normalizedAdditionalData.position === 'number' &&
-                typeof normalizedAdditionalData.startTime !== 'number') {
-                normalizedAdditionalData.startTime = normalizedAdditionalData.position;
-            }
-            const transportConfig = this.nodelink.options?.cluster?.streamTransport;
-            const swm = this.nodelink.sourceWorkerManager;
-            if (normalizedAdditionalData.__fromSourceWorkerTransport !== true &&
-                normalizedAdditionalData.__disableStreamTransport !== true &&
-                swm?.hasAvailableWorkers) {
-                const route = resolveStreamTransportRoute(transportConfig, {
-                    track,
-                    protocol,
-                    additionalData: normalizedAdditionalData,
-                    capabilities: instance.streamCapabilities
-                });
-                if (route.transport === 'direct' && transportConfig?.enabled) {
-                    logger('debug', 'StreamTransport', `Direct stream for '${track.title}' (${track.sourceName}) [rule=${route.ruleName}, codec=${route.codec}, protocol=${protocol || 'unknown'}]`);
-                }
-                if (route.transport === 'worker') {
-                    const maxConcurrent = transportConfig?.limits?.maxConcurrentTransports ?? 0;
-                    const onUnavailable = transportConfig?.fallback?.onWorkerUnavailable ?? 'direct';
-                    if (maxConcurrent > 0 &&
-                        this.activeTransportCount >= maxConcurrent) {
-                        if (onUnavailable === 'error') {
-                            return {
-                                exception: {
-                                    message: `StreamTransport concurrency limit reached (${maxConcurrent}).`
-                                }
-                            };
-                        }
-                        logger('warn', 'StreamTransport', `Concurrency limit (${maxConcurrent}) reached for '${track.title}', falling back to direct stream.`);
-                    }
-                    else {
-                        const server = await this.getTransportServer(transportConfig?.limits?.maxGlobalReserveBytes, transportConfig?.fallback?.handshakeTimeoutMs);
-                        const playerId = String(normalizedAdditionalData.guildId ??
-                            normalizedAdditionalData.playerId ??
-                            track.identifier);
-                        const session = server.createStreamSession({
-                            playerId,
-                            watermarks: {
-                                lowWatermark: route.watermarks.lowWatermarkBytes,
-                                targetWatermark: route.watermarks.targetWatermarkBytes,
-                                highWatermark: route.watermarks.highWatermarkBytes
-                            }
-                        });
-                        const tokenCopy = Buffer.from(session.securityTokenBytes);
-                        session.securityTokenBytes.fill(0);
-                        this.activeTransportCount++;
-                        session.stream.once('close', () => {
-                            this.activeTransportCount = Math.max(0, this.activeTransportCount - 1);
-                            void swm
-                                .execute('cancelStreamTransport', { streamIdHex: session.streamIdHex }, { timeoutMs: 3000 })
-                                .catch(() => { });
-                        });
-                        const serializableExtra = {};
-                        for (const [key, value] of Object.entries(normalizedAdditionalData)) {
-                            if (typeof value !== 'function' &&
-                                !(value instanceof AbortSignal))
-                                serializableExtra[key] = value;
-                        }
-                        serializableExtra.__fromSourceWorkerTransport = true;
-                        try {
-                            const workerRes = await swm.execute('startStreamTransport', {
-                                track,
-                                url,
-                                protocol,
-                                additionalData: serializableExtra,
-                                outputMode: route.output,
-                                transportSocketPath: session.socketPath,
-                                streamIdBytes: session.streamIdBytes,
-                                securityTokenBytes: tokenCopy,
-                                artificialDelayMs: typeof normalizedAdditionalData.artificialDelayMs ===
-                                    'number'
-                                    ? normalizedAdditionalData.artificialDelayMs
-                                    : undefined
-                            }, { timeoutMs: 15000 });
-                            tokenCopy.fill(0);
-                            logger('debug', 'StreamTransport', `Routed '${track.title}' (${track.sourceName}) via rule '${route.ruleName}' [output=${route.output}, profile=${route.bufferProfile}, streamId=${session.streamIdHex}]`);
-                            return {
-                                stream: session.stream,
-                                type: workerRes?.type || protocol
-                            };
-                        }
-                        catch (err) {
-                            tokenCopy.fill(0);
-                            session.cancel();
-                            const errMsg = err instanceof Error ? err.message : String(err);
-                            if (onUnavailable === 'error') {
-                                return {
-                                    exception: {
-                                        message: `Source Worker transport failed: ${errMsg}`
-                                    }
-                                };
-                            }
-                            logger('warn', 'StreamTransport', `Source Worker transport failed for '${track.title}' [streamId=${session.streamIdHex}], falling back to direct stream: ${errMsg}`);
-                        }
-                    }
-                }
             }
             return (await instance.loadStream(track, url, protocol, normalizedAdditionalData));
         }, true);

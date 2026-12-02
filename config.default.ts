@@ -43,7 +43,7 @@ export const config: NodelinkConfig = {
       eventLoopResolutionMs: 10,
       lifecycle: {
         pinned: [],
-        prewarm: [],
+        prewarm: ['*'],
         idleMs: 300_000,
         maxPreparing: 4,
         maxPending: 64,
