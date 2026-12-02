@@ -155,6 +155,8 @@ export class Player {
     endpoint: null,
     channelId: null
   }
+  private _voiceAttempt: (PlayerVoiceState & { rejected: boolean }) | null =
+    null
   public streamInfo: StreamInfo = null
   public sponsorBlock: PlayerSponsorBlockState
   public profilerStreamStats: {
@@ -525,12 +527,13 @@ export class Player {
       'Player',
       `[Connection] Initializing voice connection for guild ${this.guildId} (Session: ${this.session.id})`
     )
-    this.connection = discordVoice.joinVoiceChannel({
+    const connection = discordVoice.joinVoiceChannel({
       guildId: this.guildId,
       userId: this.session.userId,
       channelId: this.voice.channelId || this.guildId,
       encryption: this.nodelink.options?.playback.audio?.encryption ?? null
     })
+    this.connection = connection
     this.connection.stuckTimeout =
       Math.max(
         this.nodelink.options.playback.trackStuckThresholdMs ?? 10000,
@@ -540,6 +543,7 @@ export class Player {
       _: VoiceConnectionState | null,
       s: VoiceConnectionState
     ) => {
+      if (this.connection !== connection) return
       logger(
         'debug',
         'Player',
@@ -563,8 +567,15 @@ export class Player {
       )
       if (daveRecoveryStarted) return
 
+      const attempt = this._voiceAttempt
       process.nextTick(() => {
-        if (this.destroying) return
+        if (
+          this.destroying ||
+          this.connection !== connection ||
+          this._voiceAttempt !== attempt
+        ) {
+          return
+        }
 
         const playerReason = this.connection?.playerState?.reason
         if (playerReason === 'reconnecting') {
@@ -637,6 +648,7 @@ export class Player {
       conn.destroy()
     } catch {}
     this.connection = null
+    this._voiceAttempt = null
     this.connStatus = 'disconnected'
     this._initConnection()
   }
@@ -705,6 +717,13 @@ export class Player {
       }
     } else if (state.status === 'disconnected') {
       const reason = state.reason
+      /*
+        INFO: The voice library checks socket identity before emitting a remote
+          close. A retry within the library still uses this attempt's credentials.
+      */
+      if (reason === 'closed' && state.code === 4006 && this._voiceAttempt) {
+        this._voiceAttempt.rejected = true
+      }
       if (reason === 'reconnect_circuit_breaker') {
         logger(
           'error',
@@ -3716,13 +3735,22 @@ export class Player {
     if (this.destroying) return
 
     const { sessionId, token, endpoint, channelId } = voicePayload
+    const attempt = this._voiceAttempt
+    /* INFO: After a terminal 4006, a partial update or internal replay cannot renew the rejected server token. */
+    if (
+      attempt?.rejected &&
+      (force || !sessionId || !token || !endpoint || token === attempt.token)
+    ) {
+      return
+    }
+
     const channelChanged =
       channelId != null &&
       this.voice.channelId != null &&
       this.voice.channelId !== channelId
 
     let changed = false
-    let serverChanged = false
+    let serverChanged = attempt?.rejected ?? false
     if (sessionId !== undefined && this.voice.sessionId !== sessionId) {
       this.voice.sessionId = sessionId
       changed = true
@@ -3806,21 +3834,32 @@ export class Player {
         token: this.voice.token,
         endpoint: this.voice.endpoint
       }
+      const voiceAttempt = {
+        sessionId: this.voice.sessionId,
+        token: this.voice.token,
+        endpoint: this.voice.endpoint,
+        channelId: connection.channelId ?? null,
+        rejected: false
+      }
+      this._voiceAttempt = voiceAttempt
       connection.connect(async () => {
-        if (this.destroying) return
-        if (this.connection?.audioStream) {
+        if (
+          this.destroying ||
+          this.connection !== connection ||
+          this._voiceAttempt !== voiceAttempt ||
+          voiceAttempt.rejected
+        ) {
+          return
+        }
+        if (connection.audioStream) {
           if (!this.isPaused) {
-            this.connection.unpause?.('reconnected')
+            connection.unpause?.('reconnected')
           } else {
-            this.connection.pause?.('requested')
+            connection.pause?.('requested')
           }
         }
 
-        if (
-          this.track &&
-          !this.connection?.audioStream &&
-          !this.isUpdatingTrack
-        ) {
+        if (this.track && !connection.audioStream && !this.isUpdatingTrack) {
           logger(
             'debug',
             'Player',
@@ -3860,6 +3899,7 @@ export class Player {
     )
     if (this.destroying) return
     this.destroying = true
+    this._voiceAttempt = null
     this._cancelPlaybackOpening()
     if (this.connection) {
       try {
