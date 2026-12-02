@@ -94,7 +94,13 @@ export default class SourcesManager {
         await this.closeSourceLifecycle();
         if (generation !== this.catalogGeneration)
             return;
-        this.sources.clear();
+        if (this.sources.size > 0) {
+            const remaining = [...this.sources.values()];
+            this.sources.clear();
+            await Promise.allSettled(remaining.map((instance) => instance.dispose?.()));
+            if (generation !== this.catalogGeneration)
+                return;
+        }
         this.sourceMap.clear();
         this.searchAliasMap.clear();
         this.catalogNames.clear();

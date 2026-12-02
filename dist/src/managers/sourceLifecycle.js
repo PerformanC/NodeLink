@@ -15,6 +15,7 @@ export class SourceLifecycle {
     timer;
     preparing = 0;
     closed = false;
+    closing;
     skippedProbes = 0;
     constructor(options, update, onError) {
         this.options = options;
@@ -225,9 +226,14 @@ export class SourceLifecycle {
             preparation.resolve(instance);
         }
         catch (error) {
-            slot.state = 'backoff';
-            slot.setupFailures++;
-            slot.retryAt = performance.now() + this.backoffMs;
+            if (this.closed) {
+                slot.state = 'cold';
+            }
+            else {
+                slot.state = 'backoff';
+                slot.setupFailures++;
+                slot.retryAt = performance.now() + this.backoffMs;
+            }
             preparation.reject(error);
         }
         finally {
@@ -238,21 +244,30 @@ export class SourceLifecycle {
             this.pump();
         }
     }
-    async drain(slot) {
-        slot.state = 'draining';
-        this.update(slot.name);
-        try {
-            await slot.instance?.dispose?.();
-            slot.instance = undefined;
-            slot.state = 'cold';
-            slot.disposalCount++;
-        }
-        catch (error) {
-            slot.instance = undefined;
-            slot.state = 'backoff';
-            slot.retryAt = performance.now() + this.backoffMs;
-            this.onError(slot.name, error);
-        }
+    drain(slot) {
+        if (slot.draining)
+            return slot.draining;
+        const run = (async () => {
+            slot.state = 'draining';
+            this.update(slot.name);
+            try {
+                await slot.instance?.dispose?.();
+                slot.instance = undefined;
+                slot.state = 'cold';
+                slot.disposalCount++;
+            }
+            catch (error) {
+                slot.instance = undefined;
+                slot.state = 'backoff';
+                slot.retryAt = performance.now() + this.backoffMs;
+                this.onError(slot.name, error);
+            }
+            finally {
+                slot.draining = undefined;
+            }
+        })();
+        slot.draining = run;
+        return run;
     }
     snapshot() {
         const now = performance.now();
@@ -274,9 +289,11 @@ export class SourceLifecycle {
             skippedProbes: this.skippedProbes
         };
     }
-    async close() {
-        if (this.closed)
-            return;
+    close() {
+        this.closing ??= this._close();
+        return this.closing;
+    }
+    async _close() {
         this.closed = true;
         clearInterval(this.timer);
         for (const preparation of this.queue.splice(0)) {
@@ -285,7 +302,9 @@ export class SourceLifecycle {
             preparation.slot.pending = undefined;
         }
         await Promise.allSettled([...this.slots.values()].map(async (slot) => {
-            await slot.pending;
+            await slot.pending?.catch(() => { });
+            if (slot.draining)
+                await slot.draining;
             if (slot.state === 'warm' && !slot.active)
                 await this.drain(slot);
         }));

@@ -318,6 +318,7 @@ async function drainSourceProcess(socket: Socket): Promise<void> {
       if (task) sendStreamError(task.id, 'Source process is shutting down')
     }
   }
+  openingTransports.clear()
   try {
     while (tasksInProgress.size || activeTransports.size) {
       if (performance.now() >= deadline) {

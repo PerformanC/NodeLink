@@ -909,6 +909,15 @@ class SourceWorkerManager {
         !writeSourceFrame(socket, '', SourceFrame.drain, EMPTY_FRAME)
       ) {
         worker.process.kill()
+      } else {
+        setTimeout(() => {
+          if (
+            worker.process.exitCode === null &&
+            worker.process.signalCode === null
+          ) {
+            worker.process.kill('SIGKILL')
+          }
+        }, 6000).unref()
       }
       break
     }
@@ -1058,6 +1067,7 @@ class SourceWorkerManager {
       options,
       cleaned: false
     }
+    worker.lastActiveAt = Date.now()
     this.requests.set(id, request)
     this.workerLoads.set(worker.id, (this.workerLoads.get(worker.id) || 0) + 1)
     if (!this._dispatchTaskToWorkerSocket(worker.id, id, task, payload)) {

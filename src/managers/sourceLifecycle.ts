@@ -27,6 +27,7 @@ interface SourceSlot {
   create: () => Promise<SourceInstance>
   instance?: SourceInstance
   pending?: Promise<SourceInstance>
+  draining?: Promise<void>
 }
 
 interface Preparation {
@@ -53,6 +54,7 @@ export class SourceLifecycle {
   private timer?: NodeJS.Timeout
   private preparing = 0
   private closed = false
+  private closing?: Promise<void>
   private skippedProbes = 0
 
   constructor(
@@ -282,9 +284,13 @@ export class SourceLifecycle {
       this.update(slot.name, instance)
       preparation.resolve(instance)
     } catch (error) {
-      slot.state = 'backoff'
-      slot.setupFailures++
-      slot.retryAt = performance.now() + this.backoffMs
+      if (this.closed) {
+        slot.state = 'cold'
+      } else {
+        slot.state = 'backoff'
+        slot.setupFailures++
+        slot.retryAt = performance.now() + this.backoffMs
+      }
       preparation.reject(error)
     } finally {
       slot.setupDurationMs = performance.now() - start
@@ -295,20 +301,27 @@ export class SourceLifecycle {
     }
   }
 
-  private async drain(slot: SourceSlot): Promise<void> {
-    slot.state = 'draining'
-    this.update(slot.name)
-    try {
-      await slot.instance?.dispose?.()
-      slot.instance = undefined
-      slot.state = 'cold'
-      slot.disposalCount++
-    } catch (error) {
-      slot.instance = undefined
-      slot.state = 'backoff'
-      slot.retryAt = performance.now() + this.backoffMs
-      this.onError(slot.name, error)
-    }
+  private drain(slot: SourceSlot): Promise<void> {
+    if (slot.draining) return slot.draining
+    const run = (async () => {
+      slot.state = 'draining'
+      this.update(slot.name)
+      try {
+        await slot.instance?.dispose?.()
+        slot.instance = undefined
+        slot.state = 'cold'
+        slot.disposalCount++
+      } catch (error) {
+        slot.instance = undefined
+        slot.state = 'backoff'
+        slot.retryAt = performance.now() + this.backoffMs
+        this.onError(slot.name, error)
+      } finally {
+        slot.draining = undefined
+      }
+    })()
+    slot.draining = run
+    return run
   }
 
   snapshot(): SourceRuntimeSnapshot['lifecycle'] {
@@ -347,8 +360,12 @@ export class SourceLifecycle {
     }
   }
 
-  async close(): Promise<void> {
-    if (this.closed) return
+  close(): Promise<void> {
+    this.closing ??= this._close()
+    return this.closing
+  }
+
+  private async _close(): Promise<void> {
     this.closed = true
     clearInterval(this.timer)
     for (const preparation of this.queue.splice(0)) {
@@ -358,7 +375,8 @@ export class SourceLifecycle {
     }
     await Promise.allSettled(
       [...this.slots.values()].map(async (slot) => {
-        await slot.pending
+        await slot.pending?.catch(() => {})
+        if (slot.draining) await slot.draining
         if (slot.state === 'warm' && !slot.active) await this.drain(slot)
       })
     )
