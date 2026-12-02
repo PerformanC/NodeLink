@@ -13,10 +13,10 @@ function formatLabels(labels) {
         : '';
 }
 class Family {
-    options;
-    type;
     series = new Map();
     labelNames;
+    options;
+    type;
     constructor(options, type) {
         this.options = options;
         this.type = type;

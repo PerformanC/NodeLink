@@ -38,11 +38,12 @@ function formatLabels(labels: Labels): string {
 class Family<T> {
   protected readonly series = new Map<string, { labels: Labels; value: T }>()
   private readonly labelNames: string[]
+  readonly options: MetricOptions
+  readonly type: MetricType
 
-  constructor(
-    readonly options: MetricOptions,
-    readonly type: MetricType
-  ) {
+  constructor(options: MetricOptions, type: MetricType) {
+    this.options = options
+    this.type = type
     this.labelNames = options.labelNames ?? []
   }
 
