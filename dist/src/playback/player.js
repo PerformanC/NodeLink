@@ -1,6 +1,5 @@
 import { PassThrough } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { SeekError } from '@ecliptia/seekable-stream';
 import discordVoice from '@performanc/voice';
 import { EndReasons, GatewayEvents } from '../constants.js';
 import { activeLyricsIndices, buildPlaybackLyrics, hasCompleteLyricsTiming, nextLyricsExpiry } from '../modules/playbackLyrics.js';
@@ -713,7 +712,7 @@ export class Player {
                 cause = 'STREAM_ERROR';
                 shouldStop = true;
             }
-            else if (error instanceof SeekError) {
+            else if (error.name === 'SeekError') {
                 logger('error', 'Player', `Seek error for guild ${this.guildId}: ${error.message}. Stopping playback.`);
                 severity = 'fault';
                 cause = 'SEEK_ERROR';

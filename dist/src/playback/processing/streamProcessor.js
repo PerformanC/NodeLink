@@ -1,8 +1,7 @@
 /** biome-ignore-all assist/source/organizeImports: <no-op> */
+import { createRequire } from 'node:module';
 import { PassThrough, Readable, Transform, pipeline } from 'node:stream';
 import FAAD2NodeDecoder from '@ecliptia/faad2-wasm/faad2_node_decoder.js';
-import { SeekError, seekableStream } from '@ecliptia/seekable-stream';
-import symphonia, { SymphoniaDecoder } from '@toddynnn/symphonia-decoder';
 import { normalizeFormat, SupportedFormats } from '../../constants.js';
 import { http1makeRequest, logger } from '../../utils.js';
 import FlvDemuxer from '../demuxers/Flv.js';
@@ -213,6 +212,9 @@ export function getMp4AacConfig(config, sampleRate, channels) {
         channelCount: channels
     };
 }
+const _require = createRequire(import.meta.url);
+let _symphonia = null;
+const getSymphonia = () => (_symphonia ??= _require('@toddynnn/symphonia-decoder'));
 /**
  * Opens MP4 audio over HTTP Range without buffering the complete container.
  * @internal
@@ -320,7 +322,7 @@ export async function openMp4HttpAudio(url, proxy, seekSeconds = 0, refresh, res
     await readRange(0, 0);
     if (!totalBytes)
         return null;
-    const reader = await symphonia.openMp4Audio(totalBytes, async (error, [start, length]) => {
+    const reader = await getSymphonia().openMp4Audio(totalBytes, async (error, [start, length]) => {
         if (error)
             throw error;
         if (useIndexedRanges && length > 4 * 1024 * 1024)
@@ -423,7 +425,7 @@ async function openMp4StreamAudio(input, resamplingQuality, signal, directHttpUr
         }
         let replay = Buffer.concat(prefix);
         prefix.length = 0;
-        const reader = await symphonia.openMp4Audio(null, async (error, [, length]) => {
+        const reader = await getSymphonia().openMp4Audio(null, async (error, [, length]) => {
             if (error)
                 throw error;
             const buffered = replay.subarray(0, length);
@@ -840,6 +842,7 @@ class SymphoniaDecoderStream extends Transform {
             highWaterMark: options.highWaterMark ?? AUDIO_CONFIG.highWaterMark,
             objectMode: false
         });
+        const { SymphoniaDecoder } = getSymphonia();
         this.decoder = new SymphoniaDecoder();
         this.codecRegistryHint = codecRegistryHint ?? null;
         this.flushCallback = null;
@@ -1370,7 +1373,7 @@ class AACDecoderStream extends Transform {
             this._finishPcm();
             this.pcmConverter = {
                 rate: sampleRate,
-                native: new symphonia.PcmResampler(sampleRate, this.resamplingQuality)
+                native: new (getSymphonia().PcmResampler)(sampleRate, this.resamplingQuality)
             };
         }
         const output = this.pcmConverter.native.process(pcm, channels);
@@ -2494,6 +2497,7 @@ export const createSeekeableAudioResource = async (guildId, url, seekTime, endTi
             if (seekTime > 0)
                 throw new Error('MP4 seek requires an HTTP Range source');
         }
+        const { seekableStream } = await import('@ecliptia/seekable-stream');
         const { stream, meta } = (await seekableStream(url, seekTime, endTime, {}, _createSeekableProxyRequest(seekProxy)));
         const passthroughStream = new PassThrough({
             highWaterMark: AUDIO_CONFIG.highWaterMark
@@ -2523,7 +2527,9 @@ export const createSeekeableAudioResource = async (guildId, url, seekTime, endTi
         return new StreamAudioResource(guildId, passthroughStream, format, nodelink, initialFilters, volume, audioMixer, returnPCM, player.loudnessNormalizer ?? enableAGC, enableCrossfade, processingMode, false, undefined, _isWebmFormat(format.toLowerCase()) ? seekTime : null, sourceDurationMs);
     }
     catch (err) {
-        const cause = err instanceof SeekError ? err.code : 'UNKNOWN';
+        const cause = err instanceof Error && err.name === 'SeekError'
+            ? (err.code ?? 'UNKNOWN')
+            : 'UNKNOWN';
         return _createErrorResponse(err.message, cause);
     }
 };

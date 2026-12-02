@@ -1,4 +1,5 @@
 /** biome-ignore-all assist/source/organizeImports: <no-op> */
+import { createRequire } from 'node:module'
 import {
   PassThrough,
   Readable,
@@ -8,9 +9,8 @@ import {
   type TransformOptions
 } from 'node:stream'
 import FAAD2NodeDecoder from '@ecliptia/faad2-wasm/faad2_node_decoder.js'
-import { SeekError, seekableStream } from '@ecliptia/seekable-stream'
 import type { VoiceAudioStream } from '@performanc/voice'
-import symphonia, { SymphoniaDecoder } from '@toddynnn/symphonia-decoder'
+import type SymphoniaModule from '@toddynnn/symphonia-decoder'
 import { normalizeFormat, SupportedFormats } from '../../constants.ts'
 import type {
   AudioMixer,
@@ -318,7 +318,12 @@ export function getMp4AacConfig(
   }
 }
 
-type Mp4Reader = Awaited<ReturnType<typeof symphonia.openMp4Audio>>
+const _require = createRequire(import.meta.url)
+let _symphonia: typeof SymphoniaModule | null = null
+const getSymphonia = (): typeof SymphoniaModule =>
+  (_symphonia ??= _require('@toddynnn/symphonia-decoder'))
+
+type Mp4Reader = Awaited<ReturnType<typeof SymphoniaModule.openMp4Audio>>
 type Mp4Audio = { stream: Readable; type: 'pcm' }
 
 /**
@@ -440,7 +445,7 @@ export async function openMp4HttpAudio(
 
   await readRange(0, 0)
   if (!totalBytes) return null
-  const reader = await symphonia.openMp4Audio(
+  const reader = await getSymphonia().openMp4Audio(
     totalBytes,
     async (error, [start, length]) => {
       if (error) throw error
@@ -560,7 +565,7 @@ async function openMp4StreamAudio(
 
     let replay: Buffer = Buffer.concat(prefix)
     prefix.length = 0
-    const reader = await symphonia.openMp4Audio(
+    const reader = await getSymphonia().openMp4Audio(
       null,
       async (error, [, length]) => {
         if (error) throw error
@@ -1207,6 +1212,7 @@ class SymphoniaDecoderStream extends Transform {
       objectMode: false
     })
 
+    const { SymphoniaDecoder } = getSymphonia()
     this.decoder = new SymphoniaDecoder() as SymphoniaDecoderLike
     this.codecRegistryHint = codecRegistryHint ?? null
     this.flushCallback = null
@@ -1632,7 +1638,7 @@ class AACDecoderStream extends Transform {
   private decoder: FAAD2DecoderLike | null
   private pcmConverter: {
     rate: number
-    native: InstanceType<typeof symphonia.PcmResampler>
+    native: InstanceType<typeof SymphoniaModule.PcmResampler>
   } | null
   private isDecoderReady: boolean
   private configuring: Promise<unknown> | null = null
@@ -1827,7 +1833,10 @@ class AACDecoderStream extends Transform {
       this._finishPcm()
       this.pcmConverter = {
         rate: sampleRate,
-        native: new symphonia.PcmResampler(sampleRate, this.resamplingQuality)
+        native: new (getSymphonia().PcmResampler)(
+          sampleRate,
+          this.resamplingQuality
+        )
       }
     }
     const output = this.pcmConverter.native.process(pcm, channels)
@@ -3352,6 +3361,7 @@ export const createSeekeableAudioResource = async (
         throw new Error('MP4 seek requires an HTTP Range source')
     }
 
+    const { seekableStream } = await import('@ecliptia/seekable-stream')
     const { stream, meta } = (await seekableStream(
       url,
       seekTime,
@@ -3410,7 +3420,10 @@ export const createSeekeableAudioResource = async (
       sourceDurationMs
     )
   } catch (err) {
-    const cause = err instanceof SeekError ? err.code : 'UNKNOWN'
+    const cause =
+      err instanceof Error && err.name === 'SeekError'
+        ? ((err as Error & { code?: string }).code ?? 'UNKNOWN')
+        : 'UNKNOWN'
     return _createErrorResponse((err as Error).message, cause)
   }
 }

@@ -1,7 +1,6 @@
 import type { Readable } from 'node:stream'
 import { PassThrough } from 'node:stream'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { SeekError } from '@ecliptia/seekable-stream'
 import discordVoice, {
   type VoiceAudioStream,
   type VoiceConnectionState,
@@ -1028,7 +1027,7 @@ export class Player {
         severity = 'common'
         cause = 'STREAM_ERROR'
         shouldStop = true
-      } else if (error instanceof SeekError) {
+      } else if (error.name === 'SeekError') {
         logger(
           'error',
           'Player',
