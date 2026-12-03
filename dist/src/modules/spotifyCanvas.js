@@ -35,13 +35,30 @@ function skipField(buffer, offset, wireType) {
         return readVarint(buffer, offset).next;
     if (wireType === 1)
         return offset + 8;
-    if (wireType === 2) {
-        const len = readVarint(buffer, offset);
-        return len.next + len.val;
-    }
     if (wireType === 5)
         return offset + 4;
     throw new Error(`Unsupported wire type: ${wireType}`);
+}
+function* lengthDelimitedFields(buffer) {
+    let offset = 0;
+    while (offset < buffer.length) {
+        try {
+            const key = readVarint(buffer, offset);
+            const wireType = key.val & 7;
+            if (wireType !== 2) {
+                offset = skipField(buffer, key.next, wireType);
+                continue;
+            }
+            const len = readVarint(buffer, key.next);
+            if (len.val < 0)
+                return;
+            offset = len.next + len.val;
+            yield [key.val >>> 3, buffer.subarray(len.next, offset)];
+        }
+        catch {
+            return;
+        }
+    }
 }
 /**
  * Decodes an embedded artist protobuf message.
@@ -50,40 +67,22 @@ function skipField(buffer, offset, wireType) {
  * @internal
  */
 function decodeArtist(buffer) {
-    let offset = 0;
     const artist = {
         artistUri: '',
         artistName: '',
         artistImgUrl: ''
     };
-    while (offset < buffer.length) {
-        try {
-            const key = readVarint(buffer, offset);
-            offset = key.next;
-            const wireType = key.val & 7;
-            const fieldNumber = key.val >>> 3;
-            if (wireType !== 2) {
-                offset = skipField(buffer, offset, wireType);
-                continue;
-            }
-            const len = readVarint(buffer, offset);
-            offset = len.next;
-            const valBuf = buffer.subarray(offset, offset + len.val);
-            offset += len.val;
-            switch (fieldNumber) {
-                case 1:
-                    artist.artistUri = valBuf.toString('utf8');
-                    break;
-                case 2:
-                    artist.artistName = valBuf.toString('utf8');
-                    break;
-                case 3:
-                    artist.artistImgUrl = valBuf.toString('utf8');
-                    break;
-            }
-        }
-        catch {
-            break;
+    for (const [fieldNumber, valBuf] of lengthDelimitedFields(buffer)) {
+        switch (fieldNumber) {
+            case 1:
+                artist.artistUri = valBuf.toString('utf8');
+                break;
+            case 2:
+                artist.artistName = valBuf.toString('utf8');
+                break;
+            case 3:
+                artist.artistImgUrl = valBuf.toString('utf8');
+                break;
         }
     }
     return artist;
@@ -95,7 +94,6 @@ function decodeArtist(buffer) {
  * @internal
  */
 function decodeCanvas(buffer) {
-    let offset = 0;
     const canvas = {
         id: '',
         canvasUrl: '',
@@ -107,40 +105,23 @@ function decodeCanvas(buffer) {
         },
         canvasUri: ''
     };
-    while (offset < buffer.length) {
-        try {
-            const key = readVarint(buffer, offset);
-            offset = key.next;
-            const wireType = key.val & 7;
-            const fieldNumber = key.val >>> 3;
-            if (wireType !== 2) {
-                offset = skipField(buffer, offset, wireType);
-                continue;
-            }
-            const len = readVarint(buffer, offset);
-            offset = len.next;
-            const valBuf = buffer.subarray(offset, offset + len.val);
-            offset += len.val;
-            switch (fieldNumber) {
-                case 1:
-                    canvas.id = valBuf.toString('utf8');
-                    break;
-                case 2:
-                    canvas.canvasUrl = valBuf.toString('utf8');
-                    break;
-                case 5:
-                    canvas.trackUri = valBuf.toString('utf8');
-                    break;
-                case 6:
-                    canvas.artist = decodeArtist(valBuf);
-                    break;
-                case 11:
-                    canvas.canvasUri = valBuf.toString('utf8');
-                    break;
-            }
-        }
-        catch {
-            break;
+    for (const [fieldNumber, valBuf] of lengthDelimitedFields(buffer)) {
+        switch (fieldNumber) {
+            case 1:
+                canvas.id = valBuf.toString('utf8');
+                break;
+            case 2:
+                canvas.canvasUrl = valBuf.toString('utf8');
+                break;
+            case 5:
+                canvas.trackUri = valBuf.toString('utf8');
+                break;
+            case 6:
+                canvas.artist = decodeArtist(valBuf);
+                break;
+            case 11:
+                canvas.canvasUri = valBuf.toString('utf8');
+                break;
         }
     }
     return canvas;
@@ -152,28 +133,10 @@ function decodeCanvas(buffer) {
  * @internal
  */
 function decodeCanvasResponse(buffer) {
-    let offset = 0;
     const canvases = [];
-    while (offset < buffer.length) {
-        try {
-            const key = readVarint(buffer, offset);
-            offset = key.next;
-            const wireType = key.val & 7;
-            const fieldNumber = key.val >>> 3;
-            if (fieldNumber === 1 && wireType === 2) {
-                const len = readVarint(buffer, offset);
-                offset = len.next;
-                const canvasBuf = buffer.subarray(offset, offset + len.val);
-                offset += len.val;
-                canvases.push(decodeCanvas(canvasBuf));
-            }
-            else {
-                offset = skipField(buffer, offset, wireType);
-            }
-        }
-        catch {
-            break;
-        }
+    for (const [fieldNumber, value] of lengthDelimitedFields(buffer)) {
+        if (fieldNumber === 1)
+            canvases.push(decodeCanvas(value));
     }
     return { canvasesList: canvases };
 }
