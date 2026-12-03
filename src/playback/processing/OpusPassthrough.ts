@@ -106,7 +106,13 @@ export class OpusPassthroughTransform extends Transform {
     sampleRate = 48000,
     channels = 2
   ) {
-    super({ objectMode: false, highWaterMark: 16 * 1024 })
+    /*
+      INFO: Object-mode reads preserve the one-Opus-packet-per-RTP-payload boundary.
+      SOURCES:
+        - https://nodejs.org/api/stream.html#readablereadsize
+        - https://www.rfc-editor.org/rfc/rfc7587.html#section-4.2
+    */
+    super({ readableObjectMode: true, writableHighWaterMark: 16 * 1024 })
     this.nodelink = nodelink
     this.audioMixer = audioMixer
     this.sampleRate = sampleRate
