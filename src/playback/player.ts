@@ -901,11 +901,17 @@ export class Player {
       (['requested', 'reconnected', 'unpaused'].includes(state.reason ?? '') ||
         this._pendingTrackStartFade)
     ) {
-      if (
-        this.isPaused &&
-        (state.reason === 'reconnected' || state.reason === 'unpaused')
-      ) {
+      if (this.isPaused) {
         this.connection?.pause?.('requested')
+        if (
+          state.reason === 'requested' &&
+          !this._isRestoring &&
+          !this._isResuming
+        ) {
+          this._lyricsBasePackets =
+            this.connection?.statistics?.packetsExpected ?? 0
+          this._emitTrackStart().catch((err) => this._onError(err))
+        }
         return
       }
 
@@ -3367,8 +3373,8 @@ export class Player {
       this.connection?.pause?.('requested')
     } else {
       this.isPaused = false
-      this._isResuming = true
       const audioStream = this._getAudioStream()
+      this._isResuming = Boolean(audioStream && !this.isUpdatingTrack)
       audioStream?.setCrossfadePaused?.(false)
       this._fading('resume')
       if (audioStream) this.connection?.unpause?.('requested')
