@@ -3741,10 +3741,10 @@ export class Player {
 
     const { sessionId, token, endpoint, channelId } = voicePayload
     const attempt = this._voiceAttempt
-    /* INFO: After a terminal 4006, a partial update or internal replay cannot renew the rejected server token. */
+    /* INFO: After 4006, retry only on a complete client voice update. */
     if (
       attempt?.rejected &&
-      (force || !sessionId || !token || !endpoint || token === attempt.token)
+      (force || !sessionId || !token || !endpoint || !channelId)
     ) {
       return
     }
