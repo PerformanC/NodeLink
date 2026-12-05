@@ -830,32 +830,36 @@ class BaseAudioResource {
           | null
         isPipelineFinished?: () => boolean
       }
-    voiceStream.setVolume = (volume: number) => this.setVolume(volume)
-    voiceStream.setFilters = (filters: FiltersState) => this.setFilters(filters)
-    voiceStream.checkTapeRampCompleted = () => this.checkTapeRampCompleted()
-    voiceStream.scratchTo = (
+    voiceStream.setVolume ??= (volume: number) => this.setVolume(volume)
+    voiceStream.setFilters ??= (filters: FiltersState) =>
+      this.setFilters(filters)
+    voiceStream.checkTapeRampCompleted ??= () => this.checkTapeRampCompleted()
+    voiceStream.scratchTo ??= (
       durationMs: number,
       style: import('../../typings/playback/processing.types.ts').ScratchStyle
     ) => this.scratchTo(durationMs, style)
-    voiceStream.checkScratchEffectCompleted = () =>
+    voiceStream.checkScratchEffectCompleted ??= () =>
       this.checkScratchEffectCompleted()
-    voiceStream.getEffectiveRate = () => this.getEffectiveRate()
-    voiceStream.getRMS = () => this.getRMS()
-    voiceStream.getAudioVisualization = () => this.getAudioVisualization()
-    voiceStream.isSilent = () => this.isSilent()
-    voiceStream.setFadeVolume = (volume: number) => this.setFadeVolume(volume)
-    voiceStream.fadeTo = (volume: number, durationMs: number, curve?: string) =>
-      this.fadeTo(volume, durationMs, curve)
-    voiceStream.tapeTo = (
+    voiceStream.getEffectiveRate ??= () => this.getEffectiveRate()
+    voiceStream.getRMS ??= () => this.getRMS()
+    voiceStream.getAudioVisualization ??= () => this.getAudioVisualization()
+    voiceStream.isSilent ??= () => this.isSilent()
+    voiceStream.setFadeVolume ??= (volume: number) => this.setFadeVolume(volume)
+    voiceStream.fadeTo ??= (
+      volume: number,
+      durationMs: number,
+      curve?: string
+    ) => this.fadeTo(volume, durationMs, curve)
+    voiceStream.tapeTo ??= (
       durationMs: number,
       type: 'start' | 'stop',
       curve?: string
     ) => this.tapeTo(durationMs, type, curve)
-    voiceStream.setLoudnessNormalizer = (enabled: boolean) =>
+    voiceStream.setLoudnessNormalizer ??= (enabled: boolean) =>
       this.setLoudnessNormalizer(enabled)
-    voiceStream.getAudioProcessingTelemetry = () =>
+    voiceStream.getAudioProcessingTelemetry ??= () =>
       this.getAudioProcessingTelemetry()
-    voiceStream.isPipelineFinished = () => this.isPipelineFinished()
+    voiceStream.isPipelineFinished ??= () => this.isPipelineFinished()
 
     /*
      * This will prevent a race condition where fast CDN/network streams finish buffering and emit
