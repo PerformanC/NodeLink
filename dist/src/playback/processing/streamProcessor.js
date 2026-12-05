@@ -585,21 +585,21 @@ class BaseAudioResource {
     }
     _assignStream(stream) {
         const voiceStream = stream;
-        voiceStream.setVolume = (volume) => this.setVolume(volume);
-        voiceStream.setFilters = (filters) => this.setFilters(filters);
-        voiceStream.checkTapeRampCompleted = () => this.checkTapeRampCompleted();
-        voiceStream.scratchTo = (durationMs, style) => this.scratchTo(durationMs, style);
-        voiceStream.checkScratchEffectCompleted = () => this.checkScratchEffectCompleted();
-        voiceStream.getEffectiveRate = () => this.getEffectiveRate();
-        voiceStream.getRMS = () => this.getRMS();
-        voiceStream.getAudioVisualization = () => this.getAudioVisualization();
-        voiceStream.isSilent = () => this.isSilent();
-        voiceStream.setFadeVolume = (volume) => this.setFadeVolume(volume);
-        voiceStream.fadeTo = (volume, durationMs, curve) => this.fadeTo(volume, durationMs, curve);
-        voiceStream.tapeTo = (durationMs, type, curve) => this.tapeTo(durationMs, type, curve);
-        voiceStream.setLoudnessNormalizer = (enabled) => this.setLoudnessNormalizer(enabled);
-        voiceStream.getAudioProcessingTelemetry = () => this.getAudioProcessingTelemetry();
-        voiceStream.isPipelineFinished = () => this.isPipelineFinished();
+        voiceStream.setVolume ??= (volume) => this.setVolume(volume);
+        voiceStream.setFilters ??= (filters) => this.setFilters(filters);
+        voiceStream.checkTapeRampCompleted ??= () => this.checkTapeRampCompleted();
+        voiceStream.scratchTo ??= (durationMs, style) => this.scratchTo(durationMs, style);
+        voiceStream.checkScratchEffectCompleted ??= () => this.checkScratchEffectCompleted();
+        voiceStream.getEffectiveRate ??= () => this.getEffectiveRate();
+        voiceStream.getRMS ??= () => this.getRMS();
+        voiceStream.getAudioVisualization ??= () => this.getAudioVisualization();
+        voiceStream.isSilent ??= () => this.isSilent();
+        voiceStream.setFadeVolume ??= (volume) => this.setFadeVolume(volume);
+        voiceStream.fadeTo ??= (volume, durationMs, curve) => this.fadeTo(volume, durationMs, curve);
+        voiceStream.tapeTo ??= (durationMs, type, curve) => this.tapeTo(durationMs, type, curve);
+        voiceStream.setLoudnessNormalizer ??= (enabled) => this.setLoudnessNormalizer(enabled);
+        voiceStream.getAudioProcessingTelemetry ??= () => this.getAudioProcessingTelemetry();
+        voiceStream.isPipelineFinished ??= () => this.isPipelineFinished();
         /*
          * This will prevent a race condition where fast CDN/network streams finish buffering and emit
          * 'finishBuffering' before the voice connection finishes starting and subscribes to the event.
