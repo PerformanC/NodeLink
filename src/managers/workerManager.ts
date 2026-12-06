@@ -20,6 +20,7 @@ import type {
 } from '../typings/workers/worker.types.ts'
 import { logger } from '../utils.ts'
 import { WorkerFailoverCoordinator } from './workerFailover.ts'
+import { splitWorkerExecArgv } from './workerExecArgv.ts'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -291,10 +292,12 @@ interface WorkerRuntimeEnv {
   NODELINK_WORKER_EXEC_ARGV?: string
 }
 
-const buildWorkerExecArgv = (
+/** @internal */
+export const buildWorkerExecArgv = (
   config: NodelinkConfig | null = null
 ): string[] => {
-  const args = new Set(process.execArgv || [])
+  const { nodeArgs, launcherArgs } = splitWorkerExecArgv()
+  const args = nodeArgs.filter((arg) => !arg.startsWith('--max-old-space-size='))
   const runtime: {
     workerMaxOldSpaceMb?: unknown
     workerExposeGc?: unknown
@@ -302,35 +305,26 @@ const buildWorkerExecArgv = (
   } = config?.cluster?.runtime ?? {}
   const env = process.env as NodeJS.ProcessEnv & WorkerRuntimeEnv
 
-  for (const arg of Array.from(args)) {
-    if (arg.startsWith('--max-old-space-size=')) args.delete(arg)
-  }
-
   const maxOldSpaceMb = parsePositiveInt(
     env.NODELINK_WORKER_MAX_OLD_SPACE_MB ?? runtime.workerMaxOldSpaceMb ?? 0
   )
   if (maxOldSpaceMb > 0) {
-    args.add(`--max-old-space-size=${maxOldSpaceMb}`)
+    args.push(`--max-old-space-size=${maxOldSpaceMb}`)
   }
 
   const exposeGc =
     parseBool(env.NODELINK_WORKER_EXPOSE_GC) ||
     parseBool(runtime.workerExposeGc)
-  if (exposeGc) {
-    args.add('--expose-gc')
+  if (exposeGc && !args.includes('--expose-gc')) {
+    args.push('--expose-gc')
   }
 
-  const configExtraArgs = parseExecArgv(runtime.workerExecArgv)
-  for (const arg of configExtraArgs) {
-    args.add(arg)
-  }
-
-  const envExtraArgs = parseExecArgv(env.NODELINK_WORKER_EXEC_ARGV)
-  for (const arg of envExtraArgs) {
-    args.add(arg)
-  }
-
-  return Array.from(args)
+  return [
+    ...args,
+    ...parseExecArgv(runtime.workerExecArgv),
+    ...parseExecArgv(env.NODELINK_WORKER_EXEC_ARGV),
+    ...launcherArgs
+  ]
 }
 
 function readSocketFrames(

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import v8 from 'node:v8';
 import { logger } from '../utils.js';
 import { WorkerFailoverCoordinator } from './workerFailover.js';
+import { splitWorkerExecArgv } from './workerExecArgv.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 /* INFO: Player state and voice connections live on one worker; retrying elsewhere cannot recover that state. */
@@ -59,32 +60,27 @@ const parseExecArgv = (value) => {
     }
     return [];
 };
-const buildWorkerExecArgv = (config = null) => {
-    const args = new Set(process.execArgv || []);
+/** @internal */
+export const buildWorkerExecArgv = (config = null) => {
+    const { nodeArgs, launcherArgs } = splitWorkerExecArgv();
+    const args = nodeArgs.filter((arg) => !arg.startsWith('--max-old-space-size='));
     const runtime = config?.cluster?.runtime ?? {};
     const env = process.env;
-    for (const arg of Array.from(args)) {
-        if (arg.startsWith('--max-old-space-size='))
-            args.delete(arg);
-    }
     const maxOldSpaceMb = parsePositiveInt(env.NODELINK_WORKER_MAX_OLD_SPACE_MB ?? runtime.workerMaxOldSpaceMb ?? 0);
     if (maxOldSpaceMb > 0) {
-        args.add(`--max-old-space-size=${maxOldSpaceMb}`);
+        args.push(`--max-old-space-size=${maxOldSpaceMb}`);
     }
     const exposeGc = parseBool(env.NODELINK_WORKER_EXPOSE_GC) ||
         parseBool(runtime.workerExposeGc);
-    if (exposeGc) {
-        args.add('--expose-gc');
+    if (exposeGc && !args.includes('--expose-gc')) {
+        args.push('--expose-gc');
     }
-    const configExtraArgs = parseExecArgv(runtime.workerExecArgv);
-    for (const arg of configExtraArgs) {
-        args.add(arg);
-    }
-    const envExtraArgs = parseExecArgv(env.NODELINK_WORKER_EXEC_ARGV);
-    for (const arg of envExtraArgs) {
-        args.add(arg);
-    }
-    return Array.from(args);
+    return [
+        ...args,
+        ...parseExecArgv(runtime.workerExecArgv),
+        ...parseExecArgv(env.NODELINK_WORKER_EXEC_ARGV),
+        ...launcherArgs
+    ];
 };
 function readSocketFrames(socket, onFrame) {
     const frameChunks = [];

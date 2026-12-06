@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import v8 from 'node:v8';
 import { LoadStreamTransport } from './loadStreamTransport.js';
+import { splitWorkerExecArgv } from './workerExecArgv.js';
 import { logger } from '../utils.js';
 import { MAX_SOURCE_METADATA_BYTES, parsePositiveInt, readSourceFrames, SourceFrame, writeSourceFrame } from '../workers/sourceProtocol.js';
 const __dirname = import.meta.dirname;
@@ -58,40 +59,36 @@ const parseExecArgv = (value) => {
     }
     return [];
 };
-const buildSourceWorkerExecArgv = (options = null) => {
-    const inherited = process.execArgv.filter((arg, index, argv) => arg !== '--input-type' &&
+/** @internal */
+export const buildSourceWorkerExecArgv = (options = null) => {
+    const { nodeArgs, launcherArgs } = splitWorkerExecArgv();
+    const args = nodeArgs.filter((arg, index, argv) => arg !== '--input-type' &&
         !arg.startsWith('--input-type=') &&
-        argv[index - 1] !== '--input-type');
-    const args = new Set(inherited);
-    if (!inherited.some((arg) => arg.startsWith('--dns-result-order'))) {
-        args.add('--dns-result-order=ipv4first');
+        argv[index - 1] !== '--input-type' &&
+        !arg.startsWith('--max-old-space-size=') &&
+        arg !== '--expose-gc');
+    if (!args.some((arg) => arg.startsWith('--dns-result-order'))) {
+        args.push('--dns-result-order=ipv4first');
     }
     const runtime = options?.cluster?.runtime || {};
     const env = process.env;
-    for (const arg of Array.from(args)) {
-        if (arg.startsWith('--max-old-space-size=') || arg === '--expose-gc')
-            args.delete(arg);
-    }
     const maxOldSpaceMb = parsePositiveInt(env.NODELINK_SOURCE_WORKER_MAX_OLD_SPACE_MB ??
         runtime.sourceWorkerMaxOldSpaceMb ??
         0);
     if (maxOldSpaceMb > 0) {
-        args.add(`--max-old-space-size=${maxOldSpaceMb}`);
+        args.push(`--max-old-space-size=${maxOldSpaceMb}`);
     }
     const exposeGc = parseBool(env.NODELINK_SOURCE_WORKER_EXPOSE_GC) ||
         parseBool(runtime.sourceWorkerExposeGc);
     if (exposeGc) {
-        args.add('--expose-gc');
+        args.push('--expose-gc');
     }
-    const configExtraArgs = parseExecArgv(runtime.sourceWorkerExecArgv);
-    for (const arg of configExtraArgs) {
-        args.add(arg);
-    }
-    const envExtraArgs = parseExecArgv(env.NODELINK_SOURCE_WORKER_EXEC_ARGV);
-    for (const arg of envExtraArgs) {
-        args.add(arg);
-    }
-    return Array.from(args);
+    return [
+        ...args,
+        ...parseExecArgv(runtime.sourceWorkerExecArgv),
+        ...parseExecArgv(env.NODELINK_SOURCE_WORKER_EXEC_ARGV),
+        ...launcherArgs
+    ];
 };
 class SourceWorkerManager {
     nodelink;

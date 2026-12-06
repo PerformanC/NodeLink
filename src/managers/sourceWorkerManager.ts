@@ -16,6 +16,7 @@ import type { StreamTransportConfig } from '../typings/config/config.types.ts'
 import type { SourceRuntimeSnapshot } from '../typings/sources/source.types.ts'
 import type { LoadStreamPayload } from '../typings/workers/worker.types.ts'
 import { LoadStreamTransport } from './loadStreamTransport.ts'
+import { splitWorkerExecArgv } from './workerExecArgv.ts'
 import type { SourceHealthMetricPayload } from '../typings/sources/sourceHealth.types.ts'
 import { logger } from '../utils.ts'
 import {
@@ -221,26 +222,24 @@ const parseExecArgv = (value: unknown): string[] => {
   return []
 }
 
-const buildSourceWorkerExecArgv = (
+/** @internal */
+export const buildSourceWorkerExecArgv = (
   options: SourceWorkerManagerContext['options'] | null = null
 ): string[] => {
-  const inherited = process.execArgv.filter(
+  const { nodeArgs, launcherArgs } = splitWorkerExecArgv()
+  const args = nodeArgs.filter(
     (arg, index, argv) =>
       arg !== '--input-type' &&
       !arg.startsWith('--input-type=') &&
-      argv[index - 1] !== '--input-type'
+      argv[index - 1] !== '--input-type' &&
+      !arg.startsWith('--max-old-space-size=') &&
+      arg !== '--expose-gc'
   )
-  const args = new Set(inherited)
-  if (!inherited.some((arg) => arg.startsWith('--dns-result-order'))) {
-    args.add('--dns-result-order=ipv4first')
+  if (!args.some((arg) => arg.startsWith('--dns-result-order'))) {
+    args.push('--dns-result-order=ipv4first')
   }
   const runtime = options?.cluster?.runtime || {}
   const env = process.env as NodeJS.ProcessEnv & SourceWorkerEnv
-
-  for (const arg of Array.from(args)) {
-    if (arg.startsWith('--max-old-space-size=') || arg === '--expose-gc')
-      args.delete(arg)
-  }
 
   const maxOldSpaceMb = parsePositiveInt(
     env.NODELINK_SOURCE_WORKER_MAX_OLD_SPACE_MB ??
@@ -248,27 +247,22 @@ const buildSourceWorkerExecArgv = (
       0
   )
   if (maxOldSpaceMb > 0) {
-    args.add(`--max-old-space-size=${maxOldSpaceMb}`)
+    args.push(`--max-old-space-size=${maxOldSpaceMb}`)
   }
 
   const exposeGc =
     parseBool(env.NODELINK_SOURCE_WORKER_EXPOSE_GC) ||
     parseBool(runtime.sourceWorkerExposeGc)
   if (exposeGc) {
-    args.add('--expose-gc')
+    args.push('--expose-gc')
   }
 
-  const configExtraArgs = parseExecArgv(runtime.sourceWorkerExecArgv)
-  for (const arg of configExtraArgs) {
-    args.add(arg)
-  }
-
-  const envExtraArgs = parseExecArgv(env.NODELINK_SOURCE_WORKER_EXEC_ARGV)
-  for (const arg of envExtraArgs) {
-    args.add(arg)
-  }
-
-  return Array.from(args)
+  return [
+    ...args,
+    ...parseExecArgv(runtime.sourceWorkerExecArgv),
+    ...parseExecArgv(env.NODELINK_SOURCE_WORKER_EXEC_ARGV),
+    ...launcherArgs
+  ]
 }
 
 class SourceWorkerManager {
