@@ -504,7 +504,7 @@ export const config = {
                 search: ['Android'],
                 playback: [
                     'VisionOs',
-                    'AndroidVR',
+                    'AndroidVR_OAUTH',
                     'TV_DOWN',
                     'TV',
                     'TVCast',
@@ -512,11 +512,12 @@ export const config = {
                     'WebParentTools',
                     'Web',
                     'IOS',
-                    'IOSProducer'
+                    'IOSProducer',
+                    'AndroidVR',
                 ],
                 resolve: [
                     'VisionOs',
-                    'AndroidVR',
+                    'AndroidVR_OAUTH',
                     'TV_DOWN',
                     'TV',
                     'TVCast',
@@ -524,10 +525,14 @@ export const config = {
                     'WebParentTools',
                     'IOS',
                     'Web',
-                    'IOSProducer'
+                    'IOSProducer',
+                    'AndroidVR',
                 ],
                 settings: {
                     TV: {
+                        refreshToken: ['']
+                    },
+                    AndroidVR_OAUTH: {
                         refreshToken: ['']
                     }
                 }

@@ -118,8 +118,10 @@ export interface YouTubeSourceConfig {
   /** Hard-code a specific 'itag' for all audio streams. */
   targetItag: number | null
 
-  /** If true, utilize OAuth2 refresh tokens for private content access. */
-  getOAuthToken: boolean
+  /**
+   * In cluster mode, select a client to generate a token. False disables generation; true selects TV.
+   */
+  getOAuthToken: boolean | 'TV' | 'AndroidVR_OAUTH'
 
   /** The 'hl' (Host Language) parameter for metadata localization. */
   hl: string
@@ -149,6 +151,12 @@ export interface YouTubeSourceConfig {
       /** Settings for the 'YouTube on TV' client. */
       TV: {
         /** OAuth2 refresh tokens for session rotation. */
+        refreshToken: string[]
+      }
+
+      /** Settings for the OAuth-gated Android VR client. */
+      AndroidVR_OAUTH?: {
+        /** Android VR OAuth2 refresh tokens (separate from TV tokens). */
         refreshToken: string[]
       }
     }

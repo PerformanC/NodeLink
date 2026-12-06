@@ -235,6 +235,7 @@ export default class YouTubeSource {
                     { id: 'Android', skip: { reason: 'SABR streaming skipped for now' } },
                     { id: 'IOS' },
                     { id: 'TV' },
+                    { id: 'AndroidVR_OAUTH' },
                     { id: 'AndroidVR' },
                     { id: 'VisionOs' }
                 ]
@@ -901,6 +902,8 @@ export default class YouTubeSource {
     clients;
     /** OAuth helper for authenticated client requests, or `null` when not configured. */
     oauth;
+    /** OAuth helper for the AndroidVR_OAUTH client, using its own VR refresh tokens. */
+    vrOAuth;
     /** Interval handle for periodic visitor data refresh, or `null` when not running. */
     visitorDataInterval;
     visitorDataController = new AbortController();
@@ -961,6 +964,7 @@ export default class YouTubeSource {
         };
         this.clients = {};
         this.oauth = null;
+        this.vrOAuth = null;
         this.visitorDataInterval = null;
         this.failingClientsInterval = null;
         this.cipherManager = new CipherManager(nodelink);
@@ -1012,9 +1016,11 @@ export default class YouTubeSource {
     async setup() {
         logger('info', 'YouTube', 'Setting up YouTube source...');
         this.oauth = new OAuth(this.nodelink);
-        const [{ default: Android }, { default: AndroidVR }, { default: IOS }, { default: IOSProducer }, { default: Music }, { default: WebRemix }, { default: TV }, { default: TV_DOWN }, { default: TVCast }, { default: Web }, { default: WebEmbedded }, { default: VisionOs }] = await Promise.all([
+        this.vrOAuth = new OAuth(this.nodelink, 'AndroidVR_OAUTH');
+        const [{ default: Android }, { default: AndroidVR }, { default: AndroidVR_OAUTH }, { default: IOS }, { default: IOSProducer }, { default: Music }, { default: WebRemix }, { default: TV }, { default: TV_DOWN }, { default: TVCast }, { default: Web }, { default: WebEmbedded }, { default: VisionOs }] = await Promise.all([
             import('./clients/Android.js'),
             import('./clients/AndroidVR.js'),
+            import('./clients/AndroidVR_OAUTH.js'),
             import('./clients/IOS.js'),
             import('./clients/IOSProducer.js'),
             import('./clients/Music.js'),
@@ -1046,6 +1052,7 @@ export default class YouTubeSource {
                 continue;
             this.clients[clientName] = new ClientCtor(this.nodelink, this.oauth);
         }
+        this.clients.AndroidVR_OAUTH = new AndroidVR_OAUTH(this.nodelink, this.vrOAuth);
         logger('debug', 'YouTube', `Initialized clients: ${Object.keys(this.clients).join(', ')}`);
         await this._fetchVisitorData();
         await this._loadPlayerScriptWithRetry();
@@ -1115,6 +1122,7 @@ export default class YouTubeSource {
             this.failingClientsInterval = null;
         }
         this.oauth?.cleanup();
+        this.vrOAuth?.cleanup();
         this.cipherManager.cleanup();
         this.failingClientsByTrack.clear();
     }
@@ -1692,7 +1700,7 @@ export default class YouTubeSource {
             const oauthRejection = this.rejectOAuthClientWithoutToken(clientName);
             if (oauthRejection) {
                 clientErrors.push({ client: clientName, message: oauthRejection });
-                logger('error', 'YouTube', oauthRejection);
+                logger('debug', 'YouTube', oauthRejection);
                 continue;
             }
             if (!isMusicUrl && clientName === 'Music')
@@ -1774,8 +1782,9 @@ export default class YouTubeSource {
         }
     }
     /**
-     * Rejects OAuth-only clients (TV family) without a configured refresh
-     * token, before they waste a resolve attempt and fail confusingly.
+     * Rejects OAuth-only clients (TV family and AndroidVR_OAUTH) without a
+     * configured refresh token, before they waste a resolve attempt and
+     * fail confusingly.
      * Token-less metadata lookups go through oEmbed, not clients.
      *
      * @param clientName - Client to check.
@@ -1784,9 +1793,10 @@ export default class YouTubeSource {
     rejectOAuthClientWithoutToken(clientName) {
         const client = this.clients[clientName];
         if (client?.requiresOAuth?.() && !client.oauth?.hasRefreshToken?.()) {
+            const settingsKey = clientName === 'AndroidVR_OAUTH' ? clientName : 'TV';
             return (`Client ${clientName} requires a YouTube refresh token and none is ` +
-                `configured (enable sources.youtube.getOAuthToken to generate one ` +
-                `or set clients.settings.${clientName}.refreshToken). Skipping.`);
+                `configured (set sources.youtube.getOAuthToken to '${settingsKey}' to generate one in cluster mode ` +
+                `or set clients.settings.${settingsKey}.refreshToken). Skipping.`);
         }
         return null;
     }
@@ -2006,7 +2016,7 @@ export default class YouTubeSource {
             const oauthRejection = this.rejectOAuthClientWithoutToken(clientName);
             if (oauthRejection) {
                 clientErrors.push({ client: clientName, message: oauthRejection });
-                logger('error', 'YouTube', oauthRejection);
+                logger('debug', 'YouTube', oauthRejection);
                 continue;
             }
             try {
@@ -3940,6 +3950,15 @@ export default class YouTubeSource {
                 variant: variant.id,
                 resolved: false,
                 error: new Error(`Variant client "${variant.id}" is not available on YouTube source`)
+            };
+        }
+        const oauthRejection = this.rejectOAuthClientWithoutToken(variant.id);
+        if (oauthRejection) {
+            return {
+                variant: variant.id,
+                resolved: false,
+                skipped: true,
+                skipReason: oauthRejection
             };
         }
         try {

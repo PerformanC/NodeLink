@@ -370,6 +370,7 @@ export default class YouTubeSource implements SourceVariantHandler {
           { id: 'Android', skip: { reason: 'SABR streaming skipped for now' } },
           { id: 'IOS' },
           { id: 'TV' },
+          { id: 'AndroidVR_OAUTH' },
           { id: 'AndroidVR' },
           { id: 'VisionOs' }
         ]
@@ -1051,6 +1052,9 @@ export default class YouTubeSource implements SourceVariantHandler {
   /** OAuth helper for authenticated client requests, or `null` when not configured. */
   private oauth: OAuth | null
 
+  /** OAuth helper for the AndroidVR_OAUTH client, using its own VR refresh tokens. */
+  private vrOAuth: OAuth | null
+
   /** Interval handle for periodic visitor data refresh, or `null` when not running. */
   private visitorDataInterval: ReturnType<typeof setInterval> | null
   private readonly visitorDataController = new AbortController()
@@ -1131,6 +1135,7 @@ export default class YouTubeSource implements SourceVariantHandler {
     }
     this.clients = {}
     this.oauth = null
+    this.vrOAuth = null
     this.visitorDataInterval = null
     this.failingClientsInterval = null
     this.cipherManager = new CipherManager(nodelink)
@@ -1191,10 +1196,12 @@ export default class YouTubeSource implements SourceVariantHandler {
     logger('info', 'YouTube', 'Setting up YouTube source...')
 
     this.oauth = new OAuth(this.nodelink)
+    this.vrOAuth = new OAuth(this.nodelink, 'AndroidVR_OAUTH')
 
     const [
       { default: Android },
       { default: AndroidVR },
+      { default: AndroidVR_OAUTH },
       { default: IOS },
       { default: IOSProducer },
       { default: Music },
@@ -1208,6 +1215,7 @@ export default class YouTubeSource implements SourceVariantHandler {
     ] = await Promise.all([
       import('./clients/Android.ts'),
       import('./clients/AndroidVR.ts'),
+      import('./clients/AndroidVR_OAUTH.ts'),
       import('./clients/IOS.ts'),
       import('./clients/IOSProducer.ts'),
       import('./clients/Music.ts'),
@@ -1240,6 +1248,10 @@ export default class YouTubeSource implements SourceVariantHandler {
       if (!ClientCtor) continue
       this.clients[clientName] = new ClientCtor(this.nodelink, this.oauth)
     }
+    this.clients.AndroidVR_OAUTH = new AndroidVR_OAUTH(
+      this.nodelink,
+      this.vrOAuth
+    )
 
     logger(
       'debug',
@@ -1333,6 +1345,7 @@ export default class YouTubeSource implements SourceVariantHandler {
     }
 
     this.oauth?.cleanup()
+    this.vrOAuth?.cleanup()
     this.cipherManager.cleanup()
     this.failingClientsByTrack.clear()
   }
@@ -2175,7 +2188,7 @@ export default class YouTubeSource implements SourceVariantHandler {
       const oauthRejection = this.rejectOAuthClientWithoutToken(clientName)
       if (oauthRejection) {
         clientErrors.push({ client: clientName, message: oauthRejection })
-        logger('error', 'YouTube', oauthRejection)
+        logger('debug', 'YouTube', oauthRejection)
         continue
       }
 
@@ -2316,8 +2329,9 @@ export default class YouTubeSource implements SourceVariantHandler {
     }
   }
   /**
-   * Rejects OAuth-only clients (TV family) without a configured refresh
-   * token, before they waste a resolve attempt and fail confusingly.
+   * Rejects OAuth-only clients (TV family and AndroidVR_OAUTH) without a
+   * configured refresh token, before they waste a resolve attempt and
+   * fail confusingly.
    * Token-less metadata lookups go through oEmbed, not clients.
    *
    * @param clientName - Client to check.
@@ -2326,10 +2340,11 @@ export default class YouTubeSource implements SourceVariantHandler {
   private rejectOAuthClientWithoutToken(clientName: string): string | null {
     const client = this.clients[clientName]
     if (client?.requiresOAuth?.() && !client.oauth?.hasRefreshToken?.()) {
+      const settingsKey = clientName === 'AndroidVR_OAUTH' ? clientName : 'TV'
       return (
         `Client ${clientName} requires a YouTube refresh token and none is ` +
-        `configured (enable sources.youtube.getOAuthToken to generate one ` +
-        `or set clients.settings.${clientName}.refreshToken). Skipping.`
+        `configured (set sources.youtube.getOAuthToken to '${settingsKey}' to generate one in cluster mode ` +
+        `or set clients.settings.${settingsKey}.refreshToken). Skipping.`
       )
     }
     return null
@@ -2621,7 +2636,7 @@ export default class YouTubeSource implements SourceVariantHandler {
       const oauthRejection = this.rejectOAuthClientWithoutToken(clientName)
       if (oauthRejection) {
         clientErrors.push({ client: clientName, message: oauthRejection })
-        logger('error', 'YouTube', oauthRejection)
+        logger('debug', 'YouTube', oauthRejection)
         continue
       }
 
@@ -5276,6 +5291,16 @@ export default class YouTubeSource implements SourceVariantHandler {
         error: new Error(
           `Variant client "${variant.id}" is not available on YouTube source`
         )
+      }
+    }
+
+    const oauthRejection = this.rejectOAuthClientWithoutToken(variant.id)
+    if (oauthRejection) {
+      return {
+        variant: variant.id,
+        resolved: false,
+        skipped: true,
+        skipReason: oauthRejection
       }
     }
 
