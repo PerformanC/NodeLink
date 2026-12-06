@@ -1507,6 +1507,8 @@ export interface NodelinkConfig {
         | Array<import('../utils.types.ts').HttpProxyConfig | string>
     }
     lrclib?: FeatureToggle & {
+      /** Include the raw LRCLIB Lyricsfile in responses when available. */
+      enableWordSync?: boolean
       proxy?:
         | import('../utils.types.ts').HttpProxyConfig
         | string

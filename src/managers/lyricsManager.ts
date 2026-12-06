@@ -90,6 +90,9 @@ export interface LyricsData {
   synced?: boolean
   /** Lyrics lines. */
   lines?: LyricsLine[]
+
+  /** Raw LRCLIB Lyricsfile YAML, included only when enabled. */
+  lyricsfile?: string
   /** Provider that produced the final payload. */
   provider?: string
   /** Whether payload represents musical lyrics or raw source captions. */

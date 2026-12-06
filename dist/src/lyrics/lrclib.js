@@ -123,7 +123,8 @@ function parseSearchResults(body) {
             artistName,
             instrumental: getBoolean(getRecordValue(record, 'instrumental')) ?? false,
             syncedLyrics: getString(getRecordValue(record, 'syncedLyrics')),
-            plainLyrics: getString(getRecordValue(record, 'plainLyrics'))
+            plainLyrics: getString(getRecordValue(record, 'plainLyrics')),
+            lyricsfile: getString(getRecordValue(record, 'lyricsfile'))
         });
     }
     return results;
@@ -301,31 +302,30 @@ export default class LRCLIBLyrics {
      * @returns Lyrics result or an empty payload when the item has no lyrics.
      */
     buildLyricsResult(match) {
-        if (match.syncedLyrics) {
-            const lines = this.parseLrc(match.syncedLyrics);
-            if (lines.length > 0) {
-                return {
-                    loadType: 'lyrics',
-                    data: {
-                        name: match.trackName,
-                        synced: true,
-                        lines
-                    }
-                };
-            }
+        const lyricsfile = this.nodelink.options?.lyrics?.lrclib?.enableWordSync === true
+            ? match.lyricsfile
+            : null;
+        const data = {
+            name: match.trackName,
+            ...(lyricsfile ? { lyricsfile } : {})
+        };
+        const syncedLines = match.syncedLyrics
+            ? this.parseLrc(match.syncedLyrics)
+            : [];
+        if (syncedLines.length > 0) {
+            return {
+                loadType: 'lyrics',
+                data: { ...data, synced: true, lines: syncedLines }
+            };
         }
-        if (match.plainLyrics) {
-            const lines = this.parsePlainLyrics(match.plainLyrics);
-            if (lines.length > 0) {
-                return {
-                    loadType: 'lyrics',
-                    data: {
-                        name: match.trackName,
-                        synced: false,
-                        lines
-                    }
-                };
-            }
+        const plainLines = match.plainLyrics
+            ? this.parsePlainLyrics(match.plainLyrics)
+            : [];
+        if (plainLines.length > 0 || lyricsfile) {
+            return {
+                loadType: 'lyrics',
+                data: { ...data, synced: false, lines: plainLines }
+            };
         }
         return { loadType: 'empty', data: {} };
     }

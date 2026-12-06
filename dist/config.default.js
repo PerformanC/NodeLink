@@ -896,7 +896,8 @@ export const config = {
             enabled: true
         },
         lrclib: {
-            enabled: true
+            enabled: true,
+            enableWordSync: false
         },
         unison: {
             enabled: true

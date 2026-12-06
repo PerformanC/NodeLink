@@ -964,7 +964,8 @@ export const config: NodelinkConfig = {
       enabled: true
     },
     lrclib: {
-      enabled: true
+      enabled: true,
+      enableWordSync: false
     },
     unison: {
       enabled: true

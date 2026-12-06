@@ -583,6 +583,9 @@ export interface LyricsResultData {
   /** Lyric lines */
   lines?: LyricsLine[]
 
+  /** Raw LRCLIB Lyricsfile YAML, included only when enabled. */
+  lyricsfile?: string
+
   /** Lyrics provider (e.g., 'musixmatch', 'genius') */
   provider?: string
 

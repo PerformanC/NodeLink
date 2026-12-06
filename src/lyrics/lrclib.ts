@@ -1,3 +1,4 @@
+import type { NodelinkConfig } from '../typings/config/config.types.ts'
 import type {
   LyricsLine,
   LyricsResult,
@@ -58,6 +59,9 @@ interface LRCLibSearchItem {
    * Plain unsynced lyrics when available.
    */
   plainLyrics: string | null
+
+  /** Raw Lyricsfile payload containing word timings, when available. */
+  lyricsfile: string | null
 }
 
 /**
@@ -79,7 +83,7 @@ interface ParsedTrackQuery {
  * Minimal runtime shape accepted by the LRCLIB provider.
  */
 type LRCLibNodeLink = {
-  options?: { lyrics?: Record<string, unknown> }
+  options?: { lyrics?: Pick<NodelinkConfig['lyrics'], 'lrclib'> }
   proxyManager?: {
     getBestProxy: (
       sourceName: string
@@ -233,7 +237,8 @@ function parseSearchResults(
       artistName,
       instrumental: getBoolean(getRecordValue(record, 'instrumental')) ?? false,
       syncedLyrics: getString(getRecordValue(record, 'syncedLyrics')),
-      plainLyrics: getString(getRecordValue(record, 'plainLyrics'))
+      plainLyrics: getString(getRecordValue(record, 'plainLyrics')),
+      lyricsfile: getString(getRecordValue(record, 'lyricsfile'))
     })
   }
 
@@ -462,33 +467,32 @@ export default class LRCLIBLyrics {
    * @returns Lyrics result or an empty payload when the item has no lyrics.
    */
   private buildLyricsResult(match: LRCLibSearchItem): LyricsResult {
-    if (match.syncedLyrics) {
-      const lines = this.parseLrc(match.syncedLyrics)
+    const lyricsfile =
+      this.nodelink.options?.lyrics?.lrclib?.enableWordSync === true
+        ? match.lyricsfile
+        : null
+    const data = {
+      name: match.trackName,
+      ...(lyricsfile ? { lyricsfile } : {})
+    }
+    const syncedLines = match.syncedLyrics
+      ? this.parseLrc(match.syncedLyrics)
+      : []
 
-      if (lines.length > 0) {
-        return {
-          loadType: 'lyrics',
-          data: {
-            name: match.trackName,
-            synced: true,
-            lines
-          }
-        }
+    if (syncedLines.length > 0) {
+      return {
+        loadType: 'lyrics',
+        data: { ...data, synced: true, lines: syncedLines }
       }
     }
 
-    if (match.plainLyrics) {
-      const lines = this.parsePlainLyrics(match.plainLyrics)
-
-      if (lines.length > 0) {
-        return {
-          loadType: 'lyrics',
-          data: {
-            name: match.trackName,
-            synced: false,
-            lines
-          }
-        }
+    const plainLines = match.plainLyrics
+      ? this.parsePlainLyrics(match.plainLyrics)
+      : []
+    if (plainLines.length > 0 || lyricsfile) {
+      return {
+        loadType: 'lyrics',
+        data: { ...data, synced: false, lines: plainLines }
       }
     }
 
