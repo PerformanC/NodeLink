@@ -228,8 +228,6 @@ export class UpdateManager {
 
     const provider = await this.selectProvider()
 
-    console.log(provider)
-
     if (provider.type === 'docker') {
       return {
         available: false,
