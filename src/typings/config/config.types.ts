@@ -993,7 +993,7 @@ export interface ServerSection {
   /** HTTP keep-alive timeout in milliseconds. */
   keepAliveTimeout?: number
 
-  /** Automatic server self-update settings. */
+  /** Automatic server and core dependency update settings. */
   autoUpdate?: AutoUpdateSection
 }
 

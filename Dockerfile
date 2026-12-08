@@ -32,6 +32,9 @@ ARG GIT_COMMIT=""
 ARG GIT_BRANCH=""
 ARG BUILD_TIME=""
 
+# Install git (required for npm to install dependencies from GitHub at runtime)
+RUN apk add --no-cache git
+
 WORKDIR /app
 
 # Copy production dependencies from builder

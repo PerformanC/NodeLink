@@ -41,6 +41,7 @@ function areCommitsEqual(a?: string, b?: string): boolean {
 export class UpdateManager {
   public readonly root: string
   private readonly stateStore: UpdateStateStore
+  private readonly dockerProvider = new DockerProvider()
   private readonly providers: readonly UpdateProvider[]
   private readonly extractor = new ArchiveExtractor()
 
@@ -48,10 +49,14 @@ export class UpdateManager {
     this.root = root
     this.stateStore = new UpdateStateStore(root)
     this.providers = Object.freeze([
-      new DockerProvider(),
+      this.dockerProvider,
       new GitProvider(root),
       new HttpProvider()
     ])
+  }
+
+  public async isDocker(): Promise<boolean> {
+    return this.dockerProvider.isAvailable()
   }
 
   public async selectProvider(): Promise<UpdateProvider> {
@@ -222,6 +227,8 @@ export class UpdateManager {
     }
 
     const provider = await this.selectProvider()
+
+    console.log(provider)
 
     if (provider.type === 'docker') {
       return {
