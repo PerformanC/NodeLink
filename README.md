@@ -184,6 +184,14 @@ Using Docker Compose:
 docker compose up -d
 ```
 
+For local builds, Git commit and branch metadata are derived from the checkout,
+and the build time is generated during the build. Git worktrees and source
+archives without a `.git` directory need explicit build arguments instead.
+Set `GIT_COMMIT`, `GIT_BRANCH`, and `BUILD_TIME` (Unix milliseconds) in the
+environment or a Compose `.env` file before building to override these values.
+Only Git references are sent in the build context, not the Git configuration or
+object history; the references are not copied into the final image.
+
 Or run a published image directly:
 
 ```bash

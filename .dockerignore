@@ -3,7 +3,7 @@ npm-debug.log
 logs
 dist
 .cache
-.git
+.git/*
 .github
 .vscode
 Dockerfile
@@ -12,3 +12,13 @@ README.md
 LICENSE
 biome.json
 commitlint.config.mjs
+
+# Do not send installed dependencies or nested repositories.
+*/**/node_modules
+*/**/.git
+
+# Local build metadata needs only Git references, not objects or configuration.
+!.git/HEAD
+!.git/packed-refs
+!.git/refs
+!.git/refs/**

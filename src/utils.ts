@@ -745,6 +745,45 @@ function getGitInfo(): GitInfo {
   }
 
   try {
+    const info: unknown = JSON.parse(
+      fs.readFileSync(
+        path.join(process.cwd(), '.nodelink-build-info.json'),
+        'utf8'
+      )
+    )
+    if (
+      typeof info !== 'object' ||
+      info === null ||
+      !('commit' in info) ||
+      typeof info.commit !== 'string' ||
+      !info.commit ||
+      !('branch' in info) ||
+      typeof info.branch !== 'string' ||
+      !('commitTime' in info) ||
+      typeof info.commitTime !== 'number' ||
+      !Number.isFinite(info.commitTime)
+    ) {
+      throw new Error('Invalid image build metadata')
+    }
+    if (info.commit !== 'unknown') {
+      gitInfoCache = {
+        branch: info.branch,
+        commit: info.commit.slice(0, 7),
+        commitTime: info.commitTime
+      }
+      return gitInfoCache
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      logger(
+        'warn',
+        'Git',
+        `Unable to read image build metadata: ${error instanceof Error ? error.message : String(error)}`
+      )
+    }
+  }
+
+  try {
     const output = execSync('git log -1 --format=%D%n%h%n%ct', {
       encoding: 'utf8'
     }).trim()
