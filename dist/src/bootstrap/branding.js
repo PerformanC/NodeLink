@@ -185,7 +185,7 @@ async function checkUpdates(config) {
     catch (error) {
         logger('error', 'Updater', `Server update check failed: ${error instanceof Error ? error.message : String(error)}`);
     }
-    if (!config?.server?.autoUpdate?.enabled)
+    if (!isAutoUpdateEnabled)
         return;
     try {
         if (await updater.isDocker())

@@ -181,16 +181,14 @@ The default container port is `3000`.
 Using Docker Compose:
 
 ```bash
-docker compose up -d
+npm run docker:up
 ```
 
-For local builds, Git commit and branch metadata are derived from the checkout,
-and the build time is generated during the build. Git worktrees and source
-archives without a `.git` directory need explicit build arguments instead.
-Set `GIT_COMMIT`, `GIT_BRANCH`, and `BUILD_TIME` (Unix milliseconds) in the
-environment or a Compose `.env` file before building to override these values.
-Only Git references are sent in the build context, not the Git configuration or
-object history; the references are not copied into the final image.
+Use `npm run docker:build` to build without starting. These commands pass the
+current Git commit, branch and build time to Compose; `GIT_COMMIT`, `GIT_BRANCH`
+and `BUILD_TIME` (Unix milliseconds) in the environment override them. For
+direct Compose commands, set these values in the environment or a Compose
+`.env` file before building.
 
 Or run a published image directly:
 
@@ -202,6 +200,28 @@ For development builds:
 
 ```bash
 docker run -d --name nodelink-dev -p 3000:3000 ghcr.io/performanc/nodelink:dev
+```
+
+<!-- This can moved above the "Or run a published image directly" section I guess -->
+To build and run with Docker without Compose:
+
+```bash
+npm run docker:build:image
+docker run -d --name nodelink -p 3000:3000 nodelink:local
+```
+
+The build command also supplies Git metadata and accepts the same environment
+overrides. To supply different Docker build options or a different context, use
+`node scripts/docker-build.mjs --docker` followed by the desired build arguments.
+
+Without Node.js, build directly on Linux or macOS with:
+
+```bash
+docker build \
+  --build-arg "GIT_COMMIT=$(git rev-parse HEAD)" \
+  --build-arg "GIT_BRANCH=$(git rev-parse --abbrev-ref HEAD)" \
+  --build-arg "BUILD_TIME=$(date +%s)000" \
+  -t nodelink:local .
 ```
 
 For additional deployment details, use the [Configuration Guide](https://nodelink.js.org/docs/config).

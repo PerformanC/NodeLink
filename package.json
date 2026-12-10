@@ -3,6 +3,9 @@
   "version": "3.10.0-dev.2026-11-30.8",
   "scripts": {
     "build": "tsc --incremental false",
+    "docker:up": "node scripts/docker-build.mjs up -d --build",
+    "docker:build": "node scripts/docker-build.mjs build",
+    "docker:build:image": "node scripts/docker-build.mjs --docker -t nodelink:local .",
     "start": "node -e \"const v=process.versions.node.split('.').map(Number); const t=(v[0]===22&&v[1]>=6)||v[0]>=23; require('child_process').spawnSync('node', ['--dns-result-order=ipv4first', ...(t?['--experimental-strip-types','src/index.ts']:['dist/src/index.js']), ...process.argv.slice(1)], {stdio:'inherit'})\" --",
     "start:experimental": "node --dns-result-order=ipv4first src/index.ts",
     "start:dist": "node --dns-result-order=ipv4first dist/src/index.js",

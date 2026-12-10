@@ -24,13 +24,6 @@ RUN npm run build
 # Prune devDependencies to keep only production packages
 RUN npm prune --omit=dev
 
-# Derive local build metadata without copying Git references into the image.
-ARG GIT_COMMIT=""
-ARG GIT_BRANCH=""
-ARG BUILD_TIME=""
-RUN --mount=type=bind,source=.,target=/source \
-    node scripts/docker-build-info.mjs /source /app/.nodelink-build-info.json
-
 # Stage 2: Runner - Copy compiled code and run
 FROM node:26-alpine
 
@@ -38,9 +31,6 @@ FROM node:26-alpine
 ARG GIT_COMMIT=""
 ARG GIT_BRANCH=""
 ARG BUILD_TIME=""
-
-# Install git (required for npm to install dependencies from GitHub at runtime)
-RUN apk add --no-cache git
 
 WORKDIR /app
 
@@ -50,7 +40,6 @@ COPY --from=builder /app/node_modules ./node_modules
 # Copy compiled JavaScript from builder
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/dist/config.default.js ./config.default.js
-COPY --from=builder /app/.nodelink-build-info.json ./.nodelink-build-info.json
 
 # Copy package manifests and fallback config
 COPY package*.json ./

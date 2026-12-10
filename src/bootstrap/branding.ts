@@ -215,9 +215,8 @@ async function checkUpdates(config?: NodelinkConfig): Promise<void> {
     const channel = config?.server?.autoUpdate?.channel ?? 'dev'
 
     const result = await updater.check(currentVersion, gitInfo.commit, channel)
-    
-    if (result.available && result.latest) {
 
+    if (result.available && result.latest) {
       if (isAutoUpdateEnabled) {
         logger(
           'info',
@@ -253,7 +252,7 @@ async function checkUpdates(config?: NodelinkConfig): Promise<void> {
     )
   }
 
-  if (!config?.server?.autoUpdate?.enabled) return
+  if (!isAutoUpdateEnabled) return
 
   try {
     if (await updater.isDocker()) return

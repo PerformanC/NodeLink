@@ -576,7 +576,8 @@ function getGitInfo() {
     if (gitInfoCache)
         return gitInfoCache;
     const envCommit = (process.env.GIT_COMMIT || process.env.NODELINK_GIT_COMMIT)?.trim();
-    if (envCommit && envCommit !== 'unknown') {
+    // envCommit can't be "unknown" unless explicitly set in the environment
+    if (envCommit) {
         const branch = (process.env.GIT_BRANCH || process.env.NODELINK_GIT_BRANCH)?.trim() ||
             'unknown';
         const rawTime = process.env.GIT_COMMIT_TIME ||
@@ -594,34 +595,6 @@ function getGitInfo() {
             commitTime
         };
         return gitInfoCache;
-    }
-    try {
-        const info = JSON.parse(fs.readFileSync(path.join(process.cwd(), '.nodelink-build-info.json'), 'utf8'));
-        if (typeof info !== 'object' ||
-            info === null ||
-            !('commit' in info) ||
-            typeof info.commit !== 'string' ||
-            !info.commit ||
-            !('branch' in info) ||
-            typeof info.branch !== 'string' ||
-            !('commitTime' in info) ||
-            typeof info.commitTime !== 'number' ||
-            !Number.isFinite(info.commitTime)) {
-            throw new Error('Invalid image build metadata');
-        }
-        if (info.commit !== 'unknown') {
-            gitInfoCache = {
-                branch: info.branch,
-                commit: info.commit.slice(0, 7),
-                commitTime: info.commitTime
-            };
-            return gitInfoCache;
-        }
-    }
-    catch (error) {
-        if (error.code !== 'ENOENT') {
-            logger('warn', 'Git', `Unable to read image build metadata: ${error instanceof Error ? error.message : String(error)}`);
-        }
     }
     try {
         const output = execSync('git log -1 --format=%D%n%h%n%ct', {
