@@ -178,17 +178,41 @@ That's it. NodeLink will start using the settings in `config.ts`. To adjust sour
 
 The default container port is `3000`.
 
-Using Docker Compose:
+Build with Docker Compose and pass the metadata as build arguments, then start
+the container:
 
-```bash
-npm run docker:up
+PowerShell:
+
+```powershell
+docker compose build `
+  --build-arg "GIT_COMMIT=$(git rev-parse HEAD)" `
+  --build-arg "GIT_BRANCH=$(git rev-parse --abbrev-ref HEAD)" `
+  --build-arg "BUILD_TIME=$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())"
+
+docker compose up -d
 ```
 
-Use `npm run docker:build` to build without starting. These commands pass the
-current Git commit, branch and build time to Compose; `GIT_COMMIT`, `GIT_BRANCH`
-and `BUILD_TIME` (Unix milliseconds) in the environment override them. For
-direct Compose commands, set these values in the environment or a Compose
-`.env` file before building.
+Bash or Dash:
+
+```bash
+docker compose build \
+  --build-arg "GIT_COMMIT=$(git rev-parse HEAD)" \
+  --build-arg "GIT_BRANCH=$(git rev-parse --abbrev-ref HEAD)" \
+  --build-arg "BUILD_TIME=$(date +%s)000"
+
+docker compose up -d
+```
+
+Fish:
+
+```fish
+docker compose build \
+  --build-arg GIT_COMMIT=(git rev-parse HEAD) \
+  --build-arg GIT_BRANCH=(git rev-parse --abbrev-ref HEAD) \
+  --build-arg BUILD_TIME=(date +%s)000
+
+docker compose up -d
+```
 
 Or run a published image directly:
 
@@ -203,18 +227,7 @@ docker run -d --name nodelink-dev -p 3000:3000 ghcr.io/performanc/nodelink:dev
 ```
 
 <!-- This can moved above the "Or run a published image directly" section I guess -->
-To build and run with Docker without Compose:
-
-```bash
-npm run docker:build:image
-docker run -d --name nodelink -p 3000:3000 nodelink:local
-```
-
-The build command also supplies Git metadata and accepts the same environment
-overrides. To supply different Docker build options or a different context, use
-`node scripts/docker-build.mjs --docker` followed by the desired build arguments.
-
-Without Node.js, build directly on Linux or macOS with:
+To build and run with Docker without Compose on Linux or macOS:
 
 ```bash
 docker build \
@@ -222,6 +235,7 @@ docker build \
   --build-arg "GIT_BRANCH=$(git rev-parse --abbrev-ref HEAD)" \
   --build-arg "BUILD_TIME=$(date +%s)000" \
   -t nodelink:local .
+docker run -d --name nodelink -p 3000:3000 nodelink:local
 ```
 
 For additional deployment details, use the [Configuration Guide](https://nodelink.js.org/docs/config).

@@ -28,12 +28,12 @@ RUN npm prune --omit=dev
 FROM node:26-alpine
 
 # Build arguments for git and build metadata
-ARG GIT_COMMIT=""
-ARG GIT_BRANCH=""
-ARG BUILD_TIME=""
+ARG GIT_COMMIT="unknown"
+ARG GIT_BRANCH="unknown"
+ARG BUILD_TIME="unknown"
 
 WORKDIR /app
-
+ARG CACHEBURST=1
 # Copy production dependencies from builder
 COPY --from=builder /app/node_modules ./node_modules
 
