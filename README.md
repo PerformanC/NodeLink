@@ -226,7 +226,6 @@ For development builds:
 docker run -d --name nodelink-dev -p 3000:3000 ghcr.io/performanc/nodelink:dev
 ```
 
-<!-- This can moved above the "Or run a published image directly" section I guess -->
 To build and run with Docker without Compose on Linux or macOS:
 
 ```bash

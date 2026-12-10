@@ -236,7 +236,7 @@ class NodelinkServer extends EventEmitter {
     logger(
       'info',
       'Server',
-      `git branch: ${this.gitInfo.branch}, commit: ${this.gitInfo.commit}, committed on: ${new Date(this.gitInfo.commitTime !== -1 ? this.gitInfo.commitTime : Date.now()).toISOString()}`
+      `git branch: ${this.gitInfo.branch}, commit: ${this.gitInfo.commit}, committed on: ${new Date(this.gitInfo.commitTime).toISOString()}`
     )
 
     const CredentialManagerClass = await getCredentialManagerClass()

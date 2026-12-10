@@ -255,7 +255,7 @@ async function checkUpdates(config?: NodelinkConfig): Promise<void> {
   if (!isAutoUpdateEnabled) return
 
   try {
-    if (await updater.isDocker()) return
+    if ((await updater.selectProvider()).type === 'docker') return
     await checkDependencyUpdates()
   } catch (error) {
     logger(

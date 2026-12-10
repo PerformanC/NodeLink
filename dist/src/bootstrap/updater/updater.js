@@ -24,20 +24,16 @@ function areCommitsEqual(a, b) {
 export class UpdateManager {
     root;
     stateStore;
-    dockerProvider = new DockerProvider();
     providers;
     extractor = new ArchiveExtractor();
     constructor(root) {
         this.root = root;
         this.stateStore = new UpdateStateStore(root);
         this.providers = Object.freeze([
-            this.dockerProvider,
+            new DockerProvider(),
             new GitProvider(root),
             new HttpProvider()
         ]);
-    }
-    async isDocker() {
-        return this.dockerProvider.isAvailable();
     }
     async selectProvider() {
         for (const provider of this.providers) {

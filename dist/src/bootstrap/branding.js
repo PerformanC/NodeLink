@@ -188,7 +188,7 @@ async function checkUpdates(config) {
     if (!isAutoUpdateEnabled)
         return;
     try {
-        if (await updater.isDocker())
+        if ((await updater.selectProvider()).type === 'docker')
             return;
         await checkDependencyUpdates();
     }

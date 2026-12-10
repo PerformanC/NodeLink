@@ -33,7 +33,7 @@ ARG GIT_BRANCH="unknown"
 ARG BUILD_TIME="unknown"
 
 WORKDIR /app
-ARG CACHEBURST=1
+
 # Copy production dependencies from builder
 COPY --from=builder /app/node_modules ./node_modules
 
