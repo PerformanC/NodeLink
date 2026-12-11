@@ -576,7 +576,8 @@ function getGitInfo() {
     if (gitInfoCache)
         return gitInfoCache;
     const envCommit = (process.env.GIT_COMMIT || process.env.NODELINK_GIT_COMMIT)?.trim();
-    if (envCommit && envCommit !== 'unknown') {
+    // envCommit can't be "unknown" unless explicitly set in the environment
+    if (envCommit) {
         const branch = (process.env.GIT_BRANCH || process.env.NODELINK_GIT_BRANCH)?.trim() ||
             'unknown';
         const rawTime = process.env.GIT_COMMIT_TIME ||

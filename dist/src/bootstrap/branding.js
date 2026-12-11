@@ -155,14 +155,14 @@ function printShutdownMessage() {
     process.stdout.write(message);
 }
 async function checkUpdates(config) {
+    const updater = new UpdateManager(process.cwd());
+    const isAutoUpdateEnabled = Boolean(config?.server?.autoUpdate?.enabled);
     try {
-        const updater = new UpdateManager(process.cwd());
         const gitInfo = getGitInfo();
         const currentVersion = String(getVersion());
         const channel = config?.server?.autoUpdate?.channel ?? 'dev';
         const result = await updater.check(currentVersion, gitInfo.commit, channel);
         if (result.available && result.latest) {
-            const isAutoUpdateEnabled = Boolean(config?.server?.autoUpdate?.enabled);
             if (isAutoUpdateEnabled) {
                 logger('info', 'Updater', `Update available (${result.current.version} -> ${result.latest.version} @ ${result.latest.commit.slice(0, 7)}). Applying update...`);
                 const success = await updater.applyUpdate(result.latest);
@@ -185,11 +185,15 @@ async function checkUpdates(config) {
     catch (error) {
         logger('error', 'Updater', `Server update check failed: ${error instanceof Error ? error.message : String(error)}`);
     }
+    if (!isAutoUpdateEnabled)
+        return;
     try {
+        if ((await updater.selectProvider()).type === 'docker')
+            return;
         await checkDependencyUpdates();
     }
-    catch (e) {
-        logger('error', 'Server', `Dependency check failed: ${e.message}`);
+    catch (error) {
+        logger('error', 'Server', `Dependency check failed: ${error instanceof Error ? error.message : String(error)}`);
     }
 }
 export { checkPostUpdateNotice, checkUpdates, printPostUpdateBanner, printShutdownMessage, printStartupBanner, printSupportGuidelines };

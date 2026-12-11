@@ -28,9 +28,9 @@ RUN npm prune --omit=dev
 FROM node:26-alpine
 
 # Build arguments for git and build metadata
-ARG GIT_COMMIT=""
-ARG GIT_BRANCH=""
-ARG BUILD_TIME=""
+ARG GIT_COMMIT="unknown"
+ARG GIT_BRANCH="unknown"
+ARG BUILD_TIME="unknown"
 
 WORKDIR /app
 

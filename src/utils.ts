@@ -709,6 +709,7 @@ function sendResponse(
  * @public
  */
 function getGitInfo(): GitInfo {
+
   const buildInfo =
     typeof __BUILD_GIT_INFO__ !== 'undefined' ? __BUILD_GIT_INFO__ : undefined
   if (buildInfo) {
@@ -720,7 +721,8 @@ function getGitInfo(): GitInfo {
   const envCommit = (
     process.env.GIT_COMMIT || process.env.NODELINK_GIT_COMMIT
   )?.trim()
-  if (envCommit && envCommit !== 'unknown') {
+  // envCommit can't be "unknown" unless explicitly set in the environment
+  if (envCommit) {
     const branch =
       (process.env.GIT_BRANCH || process.env.NODELINK_GIT_BRANCH)?.trim() ||
       'unknown'

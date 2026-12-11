@@ -206,8 +206,10 @@ function printShutdownMessage(): void {
 }
 
 async function checkUpdates(config?: NodelinkConfig): Promise<void> {
+  const updater = new UpdateManager(process.cwd())
+  const isAutoUpdateEnabled = Boolean(config?.server?.autoUpdate?.enabled)
+
   try {
-    const updater = new UpdateManager(process.cwd())
     const gitInfo = getGitInfo()
     const currentVersion = String(getVersion())
     const channel = config?.server?.autoUpdate?.channel ?? 'dev'
@@ -215,8 +217,6 @@ async function checkUpdates(config?: NodelinkConfig): Promise<void> {
     const result = await updater.check(currentVersion, gitInfo.commit, channel)
 
     if (result.available && result.latest) {
-      const isAutoUpdateEnabled = Boolean(config?.server?.autoUpdate?.enabled)
-
       if (isAutoUpdateEnabled) {
         logger(
           'info',
@@ -252,13 +252,16 @@ async function checkUpdates(config?: NodelinkConfig): Promise<void> {
     )
   }
 
+  if (!isAutoUpdateEnabled) return
+
   try {
+    if ((await updater.selectProvider()).type === 'docker') return
     await checkDependencyUpdates()
-  } catch (e) {
+  } catch (error) {
     logger(
       'error',
       'Server',
-      `Dependency check failed: ${(e as Error).message}`
+      `Dependency check failed: ${error instanceof Error ? error.message : String(error)}`
     )
   }
 }

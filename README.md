@@ -178,9 +178,39 @@ That's it. NodeLink will start using the settings in `config.ts`. To adjust sour
 
 The default container port is `3000`.
 
-Using Docker Compose:
+Build with Docker Compose and pass the metadata as build arguments, then start
+the container:
+
+PowerShell:
+
+```powershell
+docker compose build `
+  --build-arg "GIT_COMMIT=$(git rev-parse HEAD)" `
+  --build-arg "GIT_BRANCH=$(git rev-parse --abbrev-ref HEAD)" `
+  --build-arg "BUILD_TIME=$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())"
+
+docker compose up -d
+```
+
+Bash or Dash:
 
 ```bash
+docker compose build \
+  --build-arg "GIT_COMMIT=$(git rev-parse HEAD)" \
+  --build-arg "GIT_BRANCH=$(git rev-parse --abbrev-ref HEAD)" \
+  --build-arg "BUILD_TIME=$(date +%s)000"
+
+docker compose up -d
+```
+
+Fish:
+
+```fish
+docker compose build \
+  --build-arg GIT_COMMIT=(git rev-parse HEAD) \
+  --build-arg GIT_BRANCH=(git rev-parse --abbrev-ref HEAD) \
+  --build-arg BUILD_TIME=(date +%s)000
+
 docker compose up -d
 ```
 
@@ -194,6 +224,17 @@ For development builds:
 
 ```bash
 docker run -d --name nodelink-dev -p 3000:3000 ghcr.io/performanc/nodelink:dev
+```
+
+To build and run with Docker without Compose on Linux or macOS:
+
+```bash
+docker build \
+  --build-arg "GIT_COMMIT=$(git rev-parse HEAD)" \
+  --build-arg "GIT_BRANCH=$(git rev-parse --abbrev-ref HEAD)" \
+  --build-arg "BUILD_TIME=$(date +%s)000" \
+  -t nodelink:local .
+docker run -d --name nodelink -p 3000:3000 nodelink:local
 ```
 
 For additional deployment details, use the [Configuration Guide](https://nodelink.js.org/docs/config).
