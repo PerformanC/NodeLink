@@ -2,11 +2,17 @@
  * YouTube OAuth refresh-token helper.
  *
  * Handles refresh-token rotation, short-lived access-token caching, and the
- * device-code flow used by NodeLink's TV-oriented YouTube clients.
+ * device-code flow used by NodeLink's TV and Android VR YouTube clients.
  *
  * @packageDocumentation
  * @module YouTubeOAuth
  */
+import { randomUUID } from 'node:crypto'
+import process from 'node:process'
+import { setTimeout as delay } from 'node:timers/promises'
+
+import type CredentialManager from '../../managers/credentialManager.ts'
+import type { NodelinkConfig } from '../../typings/config/config.types.ts'
 import type { IOAuth } from '../../typings/sources/youtube.types.ts'
 import type {
   YouTubeOAuthDeviceCodeResponse,
@@ -15,18 +21,36 @@ import type {
 } from '../../typings/sources/youtubeClient.types.ts'
 import { logger, makeRequest } from '../../utils.ts'
 
-const CLIENT_ID =
-  '861556708454-d6dlm3lh05idd8npek18k6be8ba3oc68.apps.googleusercontent.com'
-const CLIENT_SECRET = 'SboVhoG9s0rNafixCSGGKXAT'
-const SCOPES =
-  'http://gdata.youtube.com https://www.googleapis.com/auth/youtube'
+/*
+  INFO: TV and Android VR authenticate with different Google OAuth clients
+    and refresh tokens, so one helper class is parameterized by client type
+    instead of duplicating the token/device flow for VR.
+*/
+const OAUTH_CLIENTS = {
+  TV: {
+    cacheKey: 'yt_access_token',
+    clientId:
+      '861556708454-d6dlm3lh05idd8npek18k6be8ba3oc68.apps.googleusercontent.com',
+    clientSecret: 'SboVhoG9s0rNafixCSGGKXAT',
+    scopes: 'http://gdata.youtube.com https://www.googleapis.com/auth/youtube'
+  },
+  AndroidVR_OAUTH: {
+    cacheKey: 'yt_vr_access_token',
+    clientId:
+      '652469312169-4lvs9bnhr9lpns9v451j5oivd81vjvu1.apps.googleusercontent.com',
+    clientSecret: '3fTWrBJI5Uojm1TK7_iJCW5Z',
+    scopes: 'https://www.googleapis.com/auth/youtube'
+  }
+} as const
+
+type YouTubeOAuthClientType = keyof typeof OAUTH_CLIENTS
 
 /**
  * Refresh-token helper for authenticated YouTube clients.
  *
  * The helper rotates configured refresh tokens, caches access tokens in the
  * credential manager, and exposes the device-code flow used to mint new
- * refresh tokens for TV-oriented clients.
+ * refresh tokens for TV and Android VR clients.
  *
  * @example
  * ```typescript
@@ -47,26 +71,28 @@ export default class OAuth implements IOAuth {
   accessToken: string | null
   /** Epoch timestamp in milliseconds when the in-memory token expires. */
   tokenExpiry: number
+  private readonly controller = new AbortController()
+  private tokenRequest?: Promise<string | null>
+  /** OAuth client configuration (credentials and cache key). */
+  private readonly oauthConfig: (typeof OAUTH_CLIENTS)[YouTubeOAuthClientType]
 
   /**
    * Creates an OAuth helper bound to the current runtime configuration.
    *
    * @param nodelink - Runtime carrying YouTube client settings and credentials.
+   * @param clientType - OAuth client whose refresh tokens this helper uses.
    */
-  constructor(nodelink: YouTubeOAuthRuntime) {
+  constructor(
+    nodelink: YouTubeOAuthRuntime,
+    clientType: YouTubeOAuthClientType = 'TV'
+  ) {
     this.nodelink = nodelink
+    this.oauthConfig = OAUTH_CLIENTS[clientType]
 
     const clientSettings =
       this.nodelink.options.sources?.youtube?.clients?.settings ?? {}
 
-    let foundToken: string | string[] | null = null
-    for (const clientName of Object.keys(clientSettings)) {
-      const refreshToken = clientSettings[clientName]?.refreshToken
-      if (refreshToken) {
-        foundToken = refreshToken
-        break
-      }
-    }
+    const foundToken = clientSettings[clientType]?.refreshToken ?? null
 
     this.refreshToken = foundToken
       ? Array.isArray(foundToken)
@@ -78,6 +104,21 @@ export default class OAuth implements IOAuth {
     this.currentTokenIndex = 0
     this.accessToken = null
     this.tokenExpiry = 0
+  }
+
+  /**
+   * Whether any refresh token is configured, without validating it.
+   * OAuth-only clients are skipped without one.
+   *
+   * @returns `true` when at least one non-empty refresh token exists.
+   */
+  hasRefreshToken(): boolean {
+    return (
+      this.refreshToken.length > 0 &&
+      this.refreshToken.some(
+        (token) => typeof token === 'string' && token.startsWith('1//')
+      )
+    )
   }
 
   /**
@@ -98,6 +139,7 @@ export default class OAuth implements IOAuth {
    */
   async getAccessToken(): Promise<string | null> {
     if (
+      this.controller.signal.aborted ||
       !this.refreshToken.length ||
       (this.refreshToken.length === 1 && this.refreshToken[0] === '')
     ) {
@@ -107,8 +149,18 @@ export default class OAuth implements IOAuth {
     if (this.accessToken && Date.now() < this.tokenExpiry) {
       return this.accessToken
     }
+    this.tokenRequest ??= this.requestAccessToken().finally(() => {
+      this.tokenRequest = undefined
+    })
+    return this.tokenRequest
+  }
 
-    const cachedToken = this.nodelink.credentialManager?.get('yt_access_token')
+  private async requestAccessToken(): Promise<string | null> {
+    const { signal } = this.controller
+
+    const cachedToken = this.nodelink.credentialManager?.get(
+      this.oauthConfig.cacheKey
+    )
     if (typeof cachedToken === 'string' && cachedToken.length > 0) {
       this.accessToken = cachedToken
       this.tokenExpiry = Date.now() + 3_500_000
@@ -136,14 +188,16 @@ export default class OAuth implements IOAuth {
             {
               method: 'POST',
               body: {
-                client_id: CLIENT_ID,
-                client_secret: CLIENT_SECRET,
+                client_id: this.oauthConfig.clientId,
+                client_secret: this.oauthConfig.clientSecret,
                 refresh_token: currentToken,
                 grant_type: 'refresh_token'
-              }
+              },
+              signal
             }
           )
 
+          if (signal.aborted) return null
           const response = (body ?? {}) as YouTubeOAuthTokenResponse
           if (
             !error &&
@@ -154,7 +208,7 @@ export default class OAuth implements IOAuth {
             this.accessToken = response.access_token
             this.tokenExpiry = Date.now() + response.expires_in * 1000 - 30000
             this.nodelink.credentialManager?.set(
-              'yt_access_token',
+              this.oauthConfig.cacheKey,
               this.accessToken,
               response.expires_in * 1000 - 30000
             )
@@ -162,7 +216,12 @@ export default class OAuth implements IOAuth {
           }
         } catch {}
 
-        await new Promise((resolve) => setTimeout(resolve, 2000))
+        if (signal.aborted) return null
+        try {
+          await delay(2000, undefined, { signal })
+        } catch {
+          return null
+        }
       }
 
       this.currentTokenIndex =
@@ -173,6 +232,12 @@ export default class OAuth implements IOAuth {
     this.accessToken = null
     this.tokenExpiry = 0
     return null
+  }
+
+  cleanup(): void {
+    this.controller.abort()
+    this.accessToken = null
+    this.tokenExpiry = 0
   }
 
   /**
@@ -212,17 +277,12 @@ export default class OAuth implements IOAuth {
     logger(
       'info',
       'OAuth',
-      '\x1b[37mPlease disable the \x1b[33mgetOAuthToken\x1b[37m option if you restarted by accident\x1b[0m'
+      '\x1b[37mSet \x1b[33mgetOAuthToken\x1b[37m to \x1b[31mfalse\x1b[37m if you restarted by accident.\x1b[0m'
     )
     logger(
       'info',
       'OAuth',
-      "\x1b[37mand didn't change it to \x1b[31mfalse\x1b[37m. If you want to get a second token\x1b[0m"
-    )
-    logger(
-      'info',
-      'OAuth',
-      '\x1b[37mfor fallback, follow the same steps and add \x1b[32m, ""\x1b[37m for this new token below.\x1b[0m'
+      '\x1b[37mTo add a fallback token, repeat authorization and append the token to refreshToken.\x1b[0m'
     )
     logger(
       'info',
@@ -263,16 +323,24 @@ export default class OAuth implements IOAuth {
    * console.log(refreshToken)
    * ```
    *
+   * @param clientType - OAuth client to authorize (TV by default).
    * @returns Refresh token granted by Google's device authorization flow.
    */
-  static async acquireRefreshToken(): Promise<string> {
+  static async acquireRefreshToken(
+    clientType: YouTubeOAuthClientType = 'TV'
+  ): Promise<string> {
+    const oauthConfig = OAUTH_CLIENTS[clientType]
     const { body, error, statusCode } = await makeRequest(
       'https://www.youtube.com/o/oauth2/device/code',
       {
         method: 'POST',
         body: {
-          client_id: CLIENT_ID,
-          scope: SCOPES
+          client_id: oauthConfig.clientId,
+          scope: oauthConfig.scopes,
+          ...(clientType === 'AndroidVR_OAUTH' && {
+            device_id: randomUUID().replaceAll('-', ''),
+            device_model: 'QUEST3'
+          })
         }
       }
     )
@@ -324,7 +392,8 @@ export default class OAuth implements IOAuth {
 
     const refreshToken = await OAuth.pollForToken(
       response.device_code,
-      response.interval ?? 5
+      response.interval ?? 5,
+      clientType
     )
 
     logger(
@@ -345,7 +414,7 @@ export default class OAuth implements IOAuth {
     logger(
       'info',
       'OAuth',
-      '\x1b[36mCopy your Refresh Token and paste it in your \x1b[1mconfig.js\x1b[36m:\x1b[0m'
+      '\x1b[36mCopy your Refresh Token and paste it in your \x1b[1mconfig.ts\x1b[36m:\x1b[0m'
     )
     logger('info', 'OAuth', `\x1b[1m\x1b[37m${refreshToken}\x1b[0m`)
     logger(
@@ -357,7 +426,7 @@ export default class OAuth implements IOAuth {
     logger(
       'info',
       'OAuth',
-      '\x1b[37mAfter pasting the token, you \x1b[1mMUST\x1b[37m set \x1b[33mgetOAuthToken\x1b[37m to \x1b[31mfalse\x1b[0m'
+      '\x1b[37mAfter pasting the token, set \x1b[33mgetOAuthToken\x1b[37m to \x1b[31mfalse\x1b[0m'
     )
     logger(
       'info',
@@ -367,7 +436,7 @@ export default class OAuth implements IOAuth {
     logger(
       'info',
       'OAuth',
-      '\x1b[33mExample JSON structure for your config.js:\x1b[0m'
+      '\x1b[33mExample settings for your config.ts:\x1b[0m'
     )
 
     const exampleJson = JSON.stringify(
@@ -377,7 +446,7 @@ export default class OAuth implements IOAuth {
             getOAuthToken: false,
             clients: {
               settings: {
-                TV: {
+                [clientType]: {
                   refreshToken: [refreshToken]
                 }
               }
@@ -390,6 +459,13 @@ export default class OAuth implements IOAuth {
     )
 
     logger('info', 'OAuth', `\x1b[32m${exampleJson}\x1b[0m`)
+    if (clientType === 'AndroidVR_OAUTH') {
+      logger(
+        'info',
+        'OAuth',
+        'If your config already defines clients.resolve and clients.playback, add AndroidVR_OAUTH before AndroidVR in both lists.'
+      )
+    }
     logger(
       'info',
       'OAuth',
@@ -404,6 +480,7 @@ export default class OAuth implements IOAuth {
    *
    * @param deviceCode - Device code previously returned by `acquireRefreshToken`.
    * @param interval - Suggested polling interval in seconds.
+   * @param clientType - OAuth client the device code was issued for.
    *
    * @example
    * ```typescript
@@ -414,8 +491,10 @@ export default class OAuth implements IOAuth {
    */
   static async pollForToken(
     deviceCode: string,
-    interval: number
+    interval: number,
+    clientType: YouTubeOAuthClientType = 'TV'
   ): Promise<string> {
+    const oauthConfig = OAUTH_CLIENTS[clientType]
     return new Promise((resolve, reject) => {
       const poll = async (): Promise<void> => {
         logger(
@@ -430,8 +509,8 @@ export default class OAuth implements IOAuth {
             {
               method: 'POST',
               body: {
-                client_id: CLIENT_ID,
-                client_secret: CLIENT_SECRET,
+                client_id: oauthConfig.clientId,
+                client_secret: oauthConfig.clientSecret,
                 code: deviceCode,
                 grant_type: 'http://oauth.net/grant_type/device/1.0'
               }
@@ -481,3 +560,44 @@ export default class OAuth implements IOAuth {
     })
   }
 }
+
+async function handleYouTubeOAuthCLI(
+  config: NodelinkConfig,
+  getCredentialManagerClass: () => Promise<typeof CredentialManager>
+): Promise<void> {
+  const request = config.sources?.youtube?.getOAuthToken
+  if (request === undefined || request === false) return
+
+  const clientType = request === true ? 'TV' : request
+  if (clientType !== 'TV' && clientType !== 'AndroidVR_OAUTH') {
+    throw new Error(
+      "sources.youtube.getOAuthToken must be false, true, 'TV', or 'AndroidVR_OAUTH'."
+    )
+  }
+
+  const CredentialManagerClass = await getCredentialManagerClass()
+  const credentialManager = new CredentialManagerClass({ options: config })
+
+  const oauthRuntime: YouTubeOAuthRuntime = {
+    options: config,
+    credentialManager
+  }
+
+  const validator = new OAuth(oauthRuntime, clientType)
+  await validator.validateCurrentTokens()
+
+  try {
+    await OAuth.acquireRefreshToken(clientType)
+    process.exit(0)
+  } catch (error) {
+    const err = error as Error
+    logger(
+      'error',
+      'OAuth',
+      `YouTube OAuth token acquisition failed: ${err.message}`
+    )
+    process.exit(1)
+  }
+}
+
+export { handleYouTubeOAuthCLI }

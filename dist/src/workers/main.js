@@ -6,6 +6,7 @@ var __rewriteRelativeImportExtension = (this && this.__rewriteRelativeImportExte
     }
     return path;
 };
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import inspector from 'node:inspector';
@@ -15,8 +16,8 @@ import { resolve as resolvePath } from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 import v8 from 'node:v8';
+import { getUnsupportedProfilerAction } from '../bootstrap/runtime.js';
 import { GatewayEvents } from '../constants.js';
-import ConnectionManager from '../managers/connectionManager.js';
 import CredentialManager from '../managers/credentialManager.js';
 import PluginManager from '../managers/pluginManager.js';
 import RoutePlannerManager from '../managers/routePlannerManager.js';
@@ -313,6 +314,9 @@ const handleProfilerCommand = async (payload) => {
     if (!action) {
         return { success: false, error: 'Missing profiler action' };
     }
+    const unsupported = getUnsupportedProfilerAction(action);
+    if (unsupported)
+        return { success: false, error: unsupported };
     if (action === 'status') {
         const playersSummary = Array.from(players.values()).map((player) => {
             const track = player.track;
@@ -826,24 +830,30 @@ const handleSocketDisconnect = (socketType, socket) => {
     }
     else if (commandSocket === socket) {
         commandSocket = null;
+        const err = new Error('Master command socket disconnected');
+        for (const [, req] of masterPendingRequests) {
+            clearTimeout(req.timeout);
+            req.reject(err);
+        }
+        masterPendingRequests.clear();
     }
     notifySocketDisconnected(socketType);
     scheduleReconnect(socketType);
 };
 const sendEventHello = () => {
-    if (!eventSocket || eventSocket.destroyed)
+    if (!eventSocket || eventSocket.destroyed || !eventSocket.writable)
         return false;
     const payload = v8.serialize({ pid: process.pid });
-    const header = Buffer.alloc(6);
+    const header = Buffer.allocUnsafe(6);
     header.writeUInt8(0, 0);
     header.writeUInt8(0, 1);
     header.writeUInt32BE(payload.length, 2);
     try {
         eventSocket.cork();
-        const okHeader = eventSocket.write(header);
-        const okPayload = eventSocket.write(payload);
+        eventSocket.write(header);
+        eventSocket.write(payload);
         eventSocket.uncork();
-        return okHeader && okPayload;
+        return true;
     }
     catch {
         return false;
@@ -865,6 +875,35 @@ const connectEventSocket = () => {
         handleSocketDisconnect('event', socket);
     });
 };
+const masterPendingRequests = new Map();
+function executeMasterSourceTask(task, payload, timeoutOrOptions = 60000) {
+    const timeoutMs = typeof timeoutOrOptions === 'number'
+        ? timeoutOrOptions
+        : (timeoutOrOptions?.timeoutMs ?? 60000);
+    if (!commandSocket || commandSocket.destroyed || !commandSocket.writable) {
+        return Promise.reject(new Error('Command socket not connected to master'));
+    }
+    const id = crypto.randomBytes(16).toString('hex');
+    const payloadBuf = v8.serialize({ task, payload });
+    logger('debug', 'Worker', `Delegating task '${task}' to master source worker via command socket`);
+    return new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => {
+            masterPendingRequests.delete(id);
+            reject(new Error(`Master source task '${task}' timed out`));
+        }, timeoutMs);
+        masterPendingRequests.set(id, {
+            resolve: (val) => resolve(val),
+            reject,
+            timeout
+        });
+        const ok = sendCommandFrame(4, id, payloadBuf);
+        if (!ok) {
+            clearTimeout(timeout);
+            masterPendingRequests.delete(id);
+            reject(new Error('Failed to write frame to master command socket'));
+        }
+    });
+}
 const connectCommandSocket = () => {
     if (!commandSocketPath)
         return;
@@ -934,6 +973,34 @@ const connectCommandSocket = () => {
                     logger('error', 'Worker', `Command socket parse error: ${getErrorMessage(e)}`);
                 }
             }
+            else if (type === 2) {
+                const pending = masterPendingRequests.get(id);
+                if (pending) {
+                    clearTimeout(pending.timeout);
+                    masterPendingRequests.delete(id);
+                    try {
+                        const data = v8.deserialize(payload);
+                        pending.resolve(data);
+                    }
+                    catch (e) {
+                        pending.reject(e);
+                    }
+                }
+            }
+            else if (type === 3) {
+                const pending = masterPendingRequests.get(id);
+                if (pending) {
+                    clearTimeout(pending.timeout);
+                    masterPendingRequests.delete(id);
+                    try {
+                        const err = v8.deserialize(payload);
+                        pending.reject(new Error(String(err)));
+                    }
+                    catch (e) {
+                        pending.reject(e);
+                    }
+                }
+            }
         }
     });
     socket.on('error', () => {
@@ -947,6 +1014,27 @@ if (eventSocketPath)
     connectEventSocket();
 if (commandSocketPath)
     connectCommandSocket();
+function createWorkerSession(sessionId, guildId, userId) {
+    return {
+        id: sessionId,
+        userId,
+        isPaused: false,
+        eventQueue: [],
+        socket: {
+            send(data) {
+                const payload = { sessionId, guildId, data };
+                if (eventSocket && !eventSocket.destroyed) {
+                    sendEventFrame(3, payload);
+                }
+                else if (process.connected) {
+                    sendProcessMessage({ type: 'playerEvent', payload }, (error) => {
+                        logger('error', 'Worker-IPC', `Failed to send playerEvent for guild ${guildId}: ${getErrorMessage(error)}`);
+                    });
+                }
+            }
+        }
+    };
+}
 /**
  * Send a V8-serialized event frame to the master process.
  */
@@ -1031,20 +1119,22 @@ function sendStreamError(streamId, error) {
  * Send a binary command frame to the master process.
  */
 function sendCommandFrame(type, requestId, payloadBuf) {
-    if (!commandSocket || commandSocket.destroyed)
+    if (!commandSocket || commandSocket.destroyed || !commandSocket.writable) {
         return false;
+    }
     const idBuf = Buffer.from(requestId || '', 'utf8');
-    const header = Buffer.alloc(6);
+    const header = Buffer.allocUnsafe(6);
     header.writeUInt8(idBuf.length, 0);
     header.writeUInt8(type, 1);
     header.writeUInt32BE(payloadBuf.length, 2);
     try {
         commandSocket.cork();
-        const okHeader = commandSocket.write(header);
-        const okId = commandSocket.write(idBuf);
-        const okPayload = commandSocket.write(payloadBuf);
+        commandSocket.write(header);
+        if (idBuf.length > 0)
+            commandSocket.write(idBuf);
+        commandSocket.write(payloadBuf);
         commandSocket.uncork();
-        return okHeader && okId && okPayload;
+        return true;
     }
     catch {
         return false;
@@ -1161,11 +1251,27 @@ if (createdVoiceRelay) {
 }
 nodelink.statsManager = new StatsManager(nodelink);
 nodelink.credentialManager = new CredentialManager(nodelink);
-nodelink.trackCacheManager = new TrackCacheManager(nodelink);
+nodelink.trackCacheManager = new TrackCacheManager(nodelink, {
+    maxHotEntries: config.cluster?.specializedSourceWorker?.enabled ? 0 : undefined
+});
 await nodelink.trackCacheManager.load();
+nodelink.sourceWorkerManager = {
+    execute: executeMasterSourceTask,
+    get hasAvailableWorkers() {
+        return Boolean(commandSocket && !commandSocket.destroyed && commandSocket.writable);
+    }
+};
+const specializedSourcesEnabled = Boolean(config.cluster?.specializedSourceWorker?.enabled);
+const configuredLifecycle = config.cluster?.specializedSourceWorker?.lifecycle;
+nodelink.sourceLifecycle = {
+    ...configuredLifecycle,
+    pinned: specializedSourcesEnabled ? [] : (configuredLifecycle?.pinned ?? []),
+    prewarm: specializedSourcesEnabled
+        ? []
+        : (configuredLifecycle?.prewarm ?? [])
+};
 nodelink.sources = new SourceManager(nodelink);
 nodelink.routePlanner = new RoutePlannerManager(nodelink);
-nodelink.connectionManager = new ConnectionManager(nodelink);
 nodelink.pluginManager = new PluginManager(nodelink);
 function setEfficiencyMode(enabled) {
     try {
@@ -1198,6 +1304,7 @@ function startTimers(hibernating = false) {
     playerUpdateTimer = setInterval(() => {
         if (!process.connected)
             return;
+        const handoffSnapshots = [];
         for (const player of players.values()) {
             if (player?.track && !player.isPaused && player.connection) {
                 if (player.connStatus === 'connected' &&
@@ -1219,19 +1326,32 @@ function startTimers(hibernating = false) {
                     logger('error', 'Worker', `Error during player update for guild ${player.guildId}: ${getErrorMessage(updateError)}`, updateError);
                 }
             }
+            if (player && (player.track || player.voice)) {
+                try {
+                    handoffSnapshots.push(player.exportHandoffState());
+                }
+                catch { }
+            }
+        }
+        if (handoffSnapshots.length > 0 && process.connected) {
+            sendProcessMessage({ type: 'playerHandoffUpdate', snapshots: handoffSnapshots }, () => { });
         }
     }, updateInterval);
+    playerUpdateTimer.unref?.();
     statsUpdateTimer = setInterval(() => {
         if (!process.connected)
             return;
         let localPlayers = 0;
         let localPlayingPlayers = 0;
+        let voiceConnections = 0;
         const localFrameStats = { sent: 0, nulled: 0, deficit: 0, expected: 0 };
         for (const player of players.values()) {
             localPlayers++;
             if (!player.isPaused && player.track) {
                 localPlayingPlayers++;
             }
+            if (player.connection)
+                voiceConnections++;
             if (player?.track && !player.isPaused && player.connection) {
                 if (player.connection.statistics) {
                     const stats = player.connection.statistics;
@@ -1249,7 +1369,6 @@ function startTimers(hibernating = false) {
                 isHibernating = true;
                 bufferPool.clear();
                 cleanupHttpAgents();
-                nodelink.connectionManager.stop();
                 setEfficiencyMode(true);
                 startTimers(true);
                 const gcFn = global.gc;
@@ -1266,6 +1385,7 @@ function startTimers(hibernating = false) {
                             clearInterval(aggressiveGC);
                         }
                     }, 1000);
+                    aggressiveGC.unref?.();
                 }
             }
         }
@@ -1274,7 +1394,6 @@ function startTimers(hibernating = false) {
             if (isHibernating) {
                 isHibernating = false;
                 setEfficiencyMode(false);
-                nodelink.connectionManager.start();
                 startTimers(false);
             }
         }
@@ -1304,6 +1423,7 @@ function startTimers(hibernating = false) {
                 isHibernating,
                 players: localPlayers,
                 playingPlayers: localPlayingPlayers,
+                voiceConnections,
                 commandQueueLength: Array.from(guildQueues.values()).reduce((acc, curr) => acc + getHeadQueueLength(curr.queue), 0),
                 cpu: { nodelinkLoad },
                 eventLoopLag: eluP50,
@@ -1336,11 +1456,12 @@ function startTimers(hibernating = false) {
             }
         }
     }, statsInterval);
+    statsUpdateTimer.unref?.();
 }
 async function initialize() {
     await nodelink.credentialManager.load();
     await nodelink.sources.loadFolder();
-    await nodelink.statsManager.initialize();
+    nodelink.sources.startSourceLifecycle?.();
     await nodelink.pluginManager.load('voice-worker');
     lastActivityTime = Date.now();
     logger('info', 'Worker', `Worker process ${process.pid} started and initialized.`);
@@ -1390,7 +1511,7 @@ async function startLoadStream(streamId, payload) {
     if (!trackInfo) {
         throw new Error('Invalid encoded track');
     }
-    const urlResult = (await nodelink.sources.getTrackUrl(trackInfo));
+    const urlResult = (await nodelink.sources.getTrackUrl(trackInfo, payload?.itag));
     if (urlResult.exception) {
         throw new Error(urlResult.exception.message || 'Failed to get track URL');
     }
@@ -1400,11 +1521,19 @@ async function startLoadStream(streamId, payload) {
         position: payload?.position || 0
     };
     const fetched = (await nodelink.sources.getTrackStream(urlResult.newTrack?.info || trackInfo, urlResult.url, urlResult.protocol, additionalData));
-    if (fetched.exception) {
-        throw new Error(fetched.exception.message || 'Failed to load stream');
+    if (fetched.exception || !fetched.stream) {
+        throw new Error(fetched.exception?.message || 'Failed to load stream');
     }
-    const createPCMStream = await getCreatePCMStream();
-    const pcmStream = createPCMStream(payload?.guildId ?? 'worker-stream', fetched.stream, fetched.type || urlResult.format || 'unknown', nodelink, (payload?.volume ?? 100) / 100, payload?.filters || {});
+    let pcmStream;
+    if (payload?.passthrough) {
+        pcmStream = fetched.stream;
+    }
+    else {
+        const createPCMStream = await getCreatePCMStream();
+        pcmStream = createPCMStream(payload?.guildId ?? 'worker-stream', fetched.stream, fetched.type || urlResult.format || 'unknown', nodelink, (payload?.volume ?? 100) / 100, payload?.filters || {}, nodelink.options.playback?.audio?.loudnessNormalizer ?? false, (urlResult.newTrack?.info || trackInfo).sourceName === 'http'
+            ? urlResult.url
+            : undefined);
+    }
     const entry = {
         pcmStream,
         fetched,
@@ -1472,7 +1601,6 @@ async function processQueue(queueKey) {
         logger('info', 'Worker', 'Worker waking up from hibernation.');
         isHibernating = false;
         setEfficiencyMode(false);
-        nodelink.connectionManager.start();
         startTimers(false);
     }
     const interceptors = nodelink.extensions.workerInterceptors;
@@ -1497,7 +1625,7 @@ async function processQueue(queueKey) {
         switch (type) {
             case 'createPlayer': {
                 const createPayload = payload;
-                const { sessionId, guildId, userId, voice } = createPayload;
+                const { sessionId, guildId, userId, voice, audioProcessingMode } = createPayload;
                 if (!sessionId || !guildId || !userId) {
                     result = { created: false, reason: 'Invalid createPlayer payload' };
                     break;
@@ -1507,32 +1635,12 @@ async function processQueue(queueKey) {
                     result = { created: false, reason: 'Player already exists' };
                     break;
                 }
-                const mockSession = {
-                    id: sessionId,
-                    userId,
-                    isPaused: false,
-                    eventQueue: [],
-                    socket: {
-                        send: (data) => {
-                            if (eventSocket && !eventSocket.destroyed) {
-                                sendEventFrame(3, { sessionId, guildId, data });
-                            }
-                            else if (process.connected) {
-                                sendProcessMessage({
-                                    type: 'playerEvent',
-                                    payload: { sessionId, guildId, data }
-                                }, (e) => {
-                                    logger('error', 'Worker-IPC', `Failed to send playerEvent for guild ${guildId}: ${getErrorMessage(e)}`);
-                                });
-                            }
-                        }
-                    }
-                };
                 const PlayerClass = await getPlayerClass();
                 const player = new PlayerClass({
                     nodelink: nodelink,
-                    session: mockSession,
-                    guildId
+                    session: createWorkerSession(sessionId, guildId, userId),
+                    guildId,
+                    audioProcessingMode
                 });
                 players.set(playerKey, player);
                 if (voice)
@@ -1541,13 +1649,17 @@ async function processQueue(queueKey) {
                 break;
             }
             case 'destroyPlayer': {
-                const { sessionId, guildId } = (payload ?? {});
+                const { sessionId, guildId, silent } = (payload ?? {});
                 const playerKey = `${sessionId}:${guildId}`;
                 const player = players.get(playerKey);
                 if (player) {
                     player.destroy(false);
                     players.delete(playerKey);
-                    if (process.connected) {
+                    if (process.connected && !silent) {
+                        sendProcessMessage({
+                            type: 'playerHandoffDelete',
+                            playerKey
+                        }, () => { });
                         sendProcessMessage({
                             type: 'playerDestroyed',
                             payload: {
@@ -1575,31 +1687,10 @@ async function processQueue(queueKey) {
                 const { guildId, sessionId, userId, track, position, isPaused, volume, filters, voice } = snapshot;
                 const playerKey = `${sessionId}:${guildId}`;
                 logger('info', 'Worker', `Restoring player for guild ${guildId} (session: ${sessionId}) (position: ${position}ms, paused: ${isPaused})`);
-                const mockSession = {
-                    id: sessionId,
-                    userId,
-                    isPaused: false,
-                    eventQueue: [],
-                    socket: {
-                        send: (data) => {
-                            if (eventSocket && !eventSocket.destroyed) {
-                                sendEventFrame(3, { sessionId, guildId, data });
-                            }
-                            else if (process.connected) {
-                                sendProcessMessage({
-                                    type: 'playerEvent',
-                                    payload: { sessionId, guildId, data }
-                                }, (e) => {
-                                    logger('error', 'Worker-IPC', `Failed to send playerEvent for guild ${guildId}: ${getErrorMessage(e)}`);
-                                });
-                            }
-                        }
-                    }
-                };
                 const PlayerClass = await getPlayerClass();
                 const player = new PlayerClass({
                     nodelink: nodelink,
-                    session: mockSession,
+                    session: createWorkerSession(sessionId, guildId, userId),
                     guildId
                 });
                 player._isRestoring = true;
@@ -1618,6 +1709,21 @@ async function processQueue(queueKey) {
                 }
                 player._isRestoring = false;
                 result = { restored: true };
+                break;
+            }
+            case 'getPlayerHandoffState': {
+                const { sessionId, guildId } = (payload ?? {});
+                const playerKey = `${sessionId}:${guildId}`;
+                const player = players.get(playerKey);
+                if (player) {
+                    result = {
+                        found: true,
+                        snapshot: player.exportHandoffState()
+                    };
+                }
+                else {
+                    result = { found: false };
+                }
                 break;
             }
             case 'playerCommand': {
@@ -1646,27 +1752,33 @@ async function processQueue(queueKey) {
             }
             case 'loadTracks': {
                 const { identifier } = (payload ?? {});
-                const re = /^(?:(?<url>(?:https?|ftts):\/\/\S+)|(?<source>[A-Za-z0-9]+):(?<query>[^/\s].*))$/i;
+                const re = /^(?:(?<url>(?:https?|ftts):\/\/\S+)|(?<source>(?![A-Za-z]:[\\/])[A-Za-z0-9]+):\s*(?<query>(?!\/\/).+)|(?<local>(?:\/|[A-Za-z]:\\|\\).+))$/is;
                 const match = re.exec(identifier);
                 if (!match)
                     throw new Error('Invalid identifier');
-                const { url, source, query } = (match.groups ?? {});
+                const { url, source, query, local } = (match.groups ?? {});
                 if (url)
                     result = await nodelink.sources.resolve(url);
+                else if (local) {
+                    result = await nodelink.sources.search('local', local.trim());
+                }
                 else if (source === 'search') {
-                    if (!query)
+                    const cleanQuery = query?.replace(/\r?\n+/g, ' ').trim();
+                    if (!cleanQuery)
                         throw new Error('Missing search query');
-                    result = await nodelink.sources.unifiedSearch(query);
+                    result = await nodelink.sources.unifiedSearch(cleanQuery);
                 }
                 else {
-                    if (!source || !query)
+                    const cleanQuery = query?.replace(/\r?\n+/g, ' ').trim();
+                    if (!source || !cleanQuery)
                         throw new Error('Missing source or query');
-                    result = await nodelink.sources.search(source, query);
+                    result = await nodelink.sources.search(source, cleanQuery);
                 }
                 break;
             }
             case 'loadLyrics': {
-                const { decodedTrackInfo, language } = (payload ?? {});
+                const { decodedTrackInfo, language, source, type } = (payload ??
+                    {});
                 const trackInfo = {
                     ...decodedTrackInfo,
                     artworkUrl: decodedTrackInfo.artworkUrl ?? null,
@@ -1674,7 +1786,7 @@ async function processQueue(queueKey) {
                     uri: decodedTrackInfo.uri
                 };
                 const lyrics = await getLyricsManager();
-                result = await lyrics.loadLyrics({ info: trackInfo }, language);
+                result = await lyrics.loadLyrics({ info: trackInfo }, language, undefined, source, type);
                 break;
             }
             case 'loadMeaning': {

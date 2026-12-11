@@ -45,17 +45,27 @@ export default class SegmentFetcher {
     proxy;
     onResolveUrl;
     keyMap;
+    signal;
     /**
      * Creates a new SegmentFetcher.
      *
      * @param options - Configuration options for the fetcher.
      */
-    constructor(options = {}) {
+    constructor(options = {}, signal) {
+        this.signal = signal;
         this.headers = options.headers || {};
         this.localAddress = options.localAddress || null;
         this.proxy = options.network?.proxy || options.proxy || null;
         this.onResolveUrl = options.onResolveUrl || null;
         this.keyMap = new Map();
+    }
+    headersForRange(byteRange) {
+        const headers = { ...this.headers };
+        if (byteRange) {
+            const { offset, length } = byteRange;
+            headers.Range = `bytes=${offset}-${offset + length - 1}`;
+        }
+        return headers;
     }
     /**
      * Fetches an encryption key.
@@ -78,6 +88,7 @@ export default class SegmentFetcher {
         const { body, error, statusCode } = await http1makeRequest(url, {
             headers: this.headers,
             responseType: 'buffer',
+            signal: this.signal,
             localAddress: this.localAddress ?? undefined,
             proxy: this.proxy ?? undefined
         });
@@ -104,16 +115,10 @@ export default class SegmentFetcher {
     async fetchMap(mapInfo, keyInfo = null) {
         if (!mapInfo?.uri)
             return null;
-        const headers = {
-            ...this.headers
-        };
-        if (mapInfo.byteRange) {
-            const end = mapInfo.byteRange.offset + mapInfo.byteRange.length - 1;
-            headers.Range = `bytes=${mapInfo.byteRange.offset}-${end}`;
-        }
         const { body, error, statusCode } = await http1makeRequest(mapInfo.uri, {
-            headers,
+            headers: this.headersForRange(mapInfo.byteRange),
             responseType: 'buffer',
+            signal: this.signal,
             localAddress: this.localAddress ?? undefined,
             proxy: this.proxy ?? undefined
         });
@@ -146,22 +151,18 @@ export default class SegmentFetcher {
             if (resolved)
                 url = resolved;
         }
-        const headers = {
-            ...this.headers
-        };
-        if (segment.byteRange) {
-            const end = segment.byteRange.offset + segment.byteRange.length - 1;
-            headers.Range = `bytes=${segment.byteRange.offset}-${end}`;
-        }
         const { body, stream, error, statusCode } = await http1makeRequest(url, {
-            headers,
+            headers: this.headersForRange(segment.byteRange),
             responseType: options.stream ? undefined : 'buffer',
             streamOnly: options.stream,
+            signal: this.signal,
             localAddress: this.localAddress ?? undefined,
             proxy: this.proxy ?? undefined,
             timeout: 15000
         });
         if (error || (statusCode !== 200 && statusCode !== 206)) {
+            const responseStream = stream;
+            responseStream?.destroy();
             if (statusCode === 403) {
                 logger('warn', 'SegmentFetcher', `Segment 403 Forbidden: ${url.substring(0, 100)}...`);
             }

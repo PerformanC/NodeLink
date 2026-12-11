@@ -20,6 +20,7 @@ import {
   BaseClient,
   buildTrack,
   checkURLType,
+  extractPlaylistSelection,
   YOUTUBE_CONSTANTS
 } from '../common.ts'
 
@@ -73,6 +74,23 @@ export default class Android extends BaseClient {
    */
   override requirePlayerScript(): boolean {
     return false
+  }
+
+  /**
+   * Whether this client requires OAuth authentication (REQUIRED).
+   * Will check if the Oauth is configured, and return false if not.
+   */
+  override requiresOAuth(): boolean {
+    return false
+  }
+
+  /**
+   * Returns player parameters for ANDROID playback.
+   *
+   * @returns Base64-encoded player parameters string
+   */
+  override getPlayerParams(): string | null {
+    return '2AMB'
   }
 
   /**
@@ -353,8 +371,12 @@ export default class Android extends BaseClient {
       }
 
       case YOUTUBE_CONSTANTS.PLAYLIST: {
-        const playlistIdMatch = url.match(/[?&]list=([\w-]+)/)
-        if (!playlistIdMatch?.[1]) {
+        const {
+          playlistId,
+          videoId: currentVideoId,
+          targetIndex
+        } = extractPlaylistSelection(url)
+        if (!playlistId) {
           logger(
             'error',
             'youtube-android',
@@ -370,9 +392,6 @@ export default class Android extends BaseClient {
           }
         }
 
-        const playlistId = playlistIdMatch[1]
-        const videoIdMatch = url.match(/[?&]v=([\w-]+)/)
-        const currentVideoId = videoIdMatch?.[1] ?? null
         const isRadio = playlistId.startsWith('RD')
 
         logger(
@@ -394,67 +413,81 @@ export default class Android extends BaseClient {
         }
 
         const playlistProxy = this.getProxy()
-        const playlistStart = Date.now()
-        const { body: playlistResponseRaw, statusCode } = await makeRequest(
-          `${apiEndpoint}/youtubei/v1/${isRadio ? 'next' : 'browse'}`,
-          {
-            headers: {
-              'User-Agent': this.getClient(context).client.userAgent,
-              ...(context.client.visitorData
-                ? { 'X-Goog-Visitor-Id': context.client.visitorData }
-                : {}),
-              'X-YouTube-Client-Name': '3',
-              'X-YouTube-Client-Version':
-                this.getClient(context).client.clientVersion
-            },
-            body: requestBody,
-            method: 'POST',
-            disableBodyCompression: true,
-            proxy: playlistProxy
-          }
-        )
-
-        reportProxyStatus(
-          playlistProxy as unknown,
-          statusCode === 200,
-          statusCode as number,
-          Date.now() - playlistStart
-        )
-
-        if (statusCode !== 200) {
-          const errMsg = `Failed to fetch playlist. Status: ${statusCode}`
-          logger(
-            'error',
-            'youtube-android',
-            `Error loading playlist ${playlistId}: ${errMsg}`
+        const playlistUrl = `${apiEndpoint}/youtubei/v1/${isRadio ? 'next' : 'browse'}`
+        /* INFO: Radio responses also include the watch page, which is expensive
+          to parse. Keep an unfiltered attempt for unsupported response shapes. */
+        const radioFields =
+          '?fields=contents(singleColumnWatchNextResults(playlist))'
+        for (const fields of isRadio ? [radioFields, ''] : ['']) {
+          const playlistStart = Date.now()
+          const { body: playlistResponseRaw, statusCode } = await makeRequest(
+            playlistUrl + fields,
+            {
+              headers: {
+                'User-Agent': this.getClient(context).client.userAgent,
+                ...(context.client.visitorData
+                  ? { 'X-Goog-Visitor-Id': context.client.visitorData }
+                  : {}),
+                'X-YouTube-Client-Name': '3',
+                'X-YouTube-Client-Version':
+                  this.getClient(context).client.clientVersion
+              },
+              body: requestBody,
+              method: 'POST',
+              disableBodyCompression: true,
+              proxy: playlistProxy
+            }
           )
-          return {
-            loadType: 'error',
-            exception: {
-              message: errMsg,
-              severity: 'common',
-              cause: 'Upstream'
+
+          if (fields && statusCode === 400) continue
+          reportProxyStatus(
+            playlistProxy as unknown,
+            statusCode === 200,
+            statusCode as number,
+            Date.now() - playlistStart
+          )
+
+          if (statusCode !== 200) {
+            const errMsg = `Failed to fetch playlist. Status: ${statusCode}`
+            logger(
+              'error',
+              'youtube-android',
+              `Error loading playlist ${playlistId}: ${errMsg}`
+            )
+            return {
+              loadType: 'error',
+              exception: {
+                message: errMsg,
+                severity: 'common',
+                cause: 'Upstream'
+              }
             }
           }
-        }
 
-        const playlistResponse = playlistResponseRaw as YouTubeNextResponse
+          const playlistResponse = playlistResponseRaw as YouTubeNextResponse
 
-        if (!isRadio) {
-          return await this._handleBrowsePlaylistResponse(
+          if (!isRadio) {
+            return await this._handleBrowsePlaylistResponse(
+              playlistId,
+              playlistResponse,
+              sourceName,
+              context,
+              currentVideoId,
+              targetIndex
+            )
+          }
+
+          const result = await this._handlePlaylistResponse(
             playlistId,
+            currentVideoId,
             playlistResponse,
             sourceName,
-            context
+            context,
+            targetIndex
           )
+          if (!fields || result.loadType !== 'empty') return result
         }
-
-        return await this._handlePlaylistResponse(
-          playlistId,
-          currentVideoId,
-          playlistResponse,
-          sourceName
-        )
+        return { loadType: 'empty', data: {} }
       }
 
       default:

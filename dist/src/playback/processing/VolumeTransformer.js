@@ -19,6 +19,7 @@ export class VolumeTransformer extends Transform {
     sampleRate;
     channels;
     lookaheadSamples;
+    reuseInputBuffer;
     lookaheadBuffer;
     lookaheadIndex;
     lookaheadFull;
@@ -40,7 +41,7 @@ export class VolumeTransformer extends Transform {
      * @param options - Transformation options.
      */
     constructor(options = {}) {
-        const { volume = 1, fadeDurationMs = 1000, fadeCurve = DEFAULT_CURVE, sampleRate = 48000, channels = 2, limiterThreshold = 0.95, limiterSoftness = 0.4, enableAGC = true, lookaheadMs = 5, ...rest } = options;
+        const { volume = 1, fadeDurationMs = 1000, fadeCurve = DEFAULT_CURVE, sampleRate = 48000, channels = 2, limiterThreshold = 0.95, limiterSoftness = 0.4, enableAGC = true, lookaheadMs = 5, reuseInputBuffer = false, ...rest } = options;
         super({ highWaterMark: 3840, ...rest });
         this.sampleRate =
             Number.isFinite(sampleRate) && sampleRate > 0
@@ -53,6 +54,7 @@ export class VolumeTransformer extends Transform {
         this.lookaheadSamples =
             Math.max(0, Math.round((lookaheadMs / 1000) * this.sampleRate)) * this.channels;
         this.lookaheadBuffer = new Int16Array(this.lookaheadSamples);
+        this.reuseInputBuffer = reuseInputBuffer;
         this.lookaheadIndex = 0;
         this.lookaheadFull = false;
         const initialVolume = Number.isFinite(volume) ? volume : 1;
@@ -93,6 +95,13 @@ export class VolumeTransformer extends Transform {
         else if (!enabled && this.agc) {
             this.agc = null;
         }
+    }
+    /** Reset Protected normalizer history when crossfade promotes a new track. */
+    resetAGC() {
+        this.agc?.reset();
+    }
+    getRequestedVolume() {
+        return this.targetVolume;
     }
     _getFadeCurveValue(progress) {
         const clamped = Math.min(1, Math.max(0, progress));
@@ -198,8 +207,13 @@ export class VolumeTransformer extends Transform {
         const gainStep = usableSamples > 1 ? (gainEnd - gainStart) / (usableSamples - 1) : 0;
         let gain = gainStart;
         if (this.lookaheadSamples > 0 && this.lookaheadBuffer) {
-            const outputBuffer = alignedBufferIfRequired(chunk.length);
-            const outputView = new Int16Array(outputBuffer.buffer, outputBuffer.byteOffset, usableSamples);
+            const reuseInput = this.reuseInputBuffer && view && chunk.length % 2 === 0;
+            const outputBuffer = reuseInput
+                ? chunk
+                : alignedBufferIfRequired(chunk.length);
+            const outputView = reuseInput
+                ? view
+                : new Int16Array(outputBuffer.buffer, outputBuffer.byteOffset, usableSamples);
             if (useBufferOps) {
                 for (let i = 0; i < usableSamples; i++) {
                     const rawSample = chunk.readInt16LE(i * 2);
@@ -245,6 +259,28 @@ export class VolumeTransformer extends Transform {
                 view[i] = this._clampToInt16(limited);
                 gain += gainStep;
             }
+        }
+        return chunk;
+    }
+    /** Protected-only Float32 gain path; it preserves out-of-range headroom. */
+    processFloat32(chunk) {
+        if (chunk.length % (4 * this.channels) !== 0) {
+            throw new RangeError('Protected volume input must contain complete Float32 frames');
+        }
+        const sampleCount = chunk.length / 4;
+        if (sampleCount === 0)
+            return chunk;
+        if (this.agc)
+            this.agc.processFloat32(chunk);
+        const { gainStart, gainEnd } = this._computeFadeGains(sampleCount);
+        const step = sampleCount > 1 ? (gainEnd - gainStart) / (sampleCount - 1) : 0;
+        for (let i = 0; i < sampleCount; i++) {
+            const offset = i * 4;
+            const value = chunk.readFloatLE(offset) * (gainStart + step * i);
+            if (!Number.isFinite(value) || Math.abs(value) > 3.4028234663852886e38) {
+                throw new RangeError(`Protected volume overflow at sample ${i}`);
+            }
+            chunk.writeFloatLE(value, offset);
         }
         return chunk;
     }

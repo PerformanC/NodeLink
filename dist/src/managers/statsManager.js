@@ -1,4 +1,5 @@
 import { logger } from '../utils.js';
+import MetricsRegistry from './metricsRegistry.js';
 const MAX_ENDPOINT_ENTRIES = 500;
 const MAX_ENDPOINT_LENGTH = 200;
 const safeNumber = (value) => typeof value === 'number' && Number.isFinite(value) ? value : 0;
@@ -16,15 +17,11 @@ export default class StatsManager {
     nodelink;
     stats;
     initialized;
+    workers = {};
     /**
      * Prometheus registry (available when metrics are enabled).
      */
     promRegister;
-    promCollectedStats;
-    promApiRequests;
-    promApiErrors;
-    promSourceRequests;
-    promPlaybackEvents;
     promPlayers;
     promPlayingPlayers;
     promUptime;
@@ -39,19 +36,6 @@ export default class StatsManager {
     promFramesNulled;
     promFramesDeficit;
     promFramesExpected;
-    promWorkerPlayers;
-    promWorkerPlayingPlayers;
-    promWorkerMemoryUsed;
-    promWorkerMemoryAllocated;
-    promWorkerCpuLoad;
-    promWorkerEventLoopLag;
-    promWorkerCommandQueueLength;
-    promWorkerFramesSent;
-    promWorkerFramesNulled;
-    promWorkerFramesDeficit;
-    promWorkerFramesExpected;
-    promWorkerUptime;
-    promWorkerHealth;
     promTotalWorkers;
     promWorkerRestarts;
     promWorkerFailures;
@@ -96,9 +80,77 @@ export default class StatsManager {
         this.initialized = false;
         logger('info', 'StatsManager', 'Initialized.');
     }
+    registerSourceRuntimeMetrics(registry) {
+        const expose = (name, help, type, samples) => {
+            registry.snapshot({ name, help }, type, () => this.nodelink.sourceWorkerManager
+                ?.getRuntimeSnapshots()
+                .flatMap((entry) => samples(entry, String(entry.workerId))) ?? []);
+        };
+        expose('nodelink_source_runtime_memory_bytes', 'Source process memory by kind', 'gauge', ({ snapshot }, worker) => Object.entries(snapshot.memory).map(([kind, bytes]) => [
+            { worker, kind },
+            bytes
+        ]));
+        expose('nodelink_source_runtime_cpu_seconds_total', 'CPU time used by the source process', 'counter', ({ snapshot }, worker) => [
+            [{ worker, mode: 'user' }, snapshot.cpuUserMs / 1000],
+            [{ worker, mode: 'system' }, snapshot.cpuSystemMs / 1000]
+        ]);
+        expose('nodelink_source_runtime_event_loop_utilization', 'Source event loop utilization', 'gauge', ({ snapshot }, worker) => [[{ worker }, snapshot.eventLoopUtilization]]);
+        expose('nodelink_source_runtime_event_loop_delay_seconds', 'P99 source event loop delay in the last reporting window', 'gauge', ({ snapshot }, worker) => [
+            [{ worker, quantile: '0.99' }, snapshot.eventLoopDelayP99Ms / 1000]
+        ]);
+        expose('nodelink_source_runtime_operations', 'Active and queued source work', 'gauge', ({ snapshot }, worker) => [
+            [{ worker, kind: 'active' }, snapshot.activeTasks],
+            [{ worker, kind: 'queued' }, snapshot.queuedTasks],
+            [{ worker, kind: 'stream' }, snapshot.streams],
+            [{ worker, kind: 'preparing' }, snapshot.lifecycle.preparing],
+            [{ worker, kind: 'pending_preparation' }, snapshot.lifecycle.pending]
+        ]);
+        expose('nodelink_source_runtime_restarts_total', 'Source process restart count', 'counter', ({ generation }, worker) => [[{ worker }, generation - 1]]);
+        expose('nodelink_source_runtime_probes_skipped_total', 'Probes skipped by the source runtime', 'counter', ({ snapshot }, worker) => [[{ worker }, snapshot.lifecycle.skippedProbes]]);
+        expose('nodelink_source_lifecycle_state', 'Current lifecycle state of a configured source', 'gauge', ({ snapshot }, worker) => snapshot.lifecycle.sources.map(({ name, state }) => [
+            { worker, source: name, state },
+            1
+        ]));
+        expose('nodelink_source_lifecycle_events_total', 'Source setup and disposal events', 'counter', ({ snapshot }, worker) => snapshot.lifecycle.sources.flatMap((source) => {
+            const labels = { worker, source: source.name };
+            return [
+                [{ ...labels, event: 'setup' }, source.setupCount],
+                [{ ...labels, event: 'setup_failure' }, source.setupFailures],
+                [{ ...labels, event: 'prewarm' }, source.prewarmCount],
+                [{ ...labels, event: 'disposal' }, source.disposalCount]
+            ];
+        }));
+        expose('nodelink_source_preparation_duration_seconds', 'Most recent provider preparation duration', 'gauge', ({ snapshot }, worker) => snapshot.lifecycle.sources.flatMap((source) => {
+            const labels = { worker, source: source.name };
+            return [
+                [{ ...labels, stage: 'setup' }, source.setupDurationMs / 1000],
+                [
+                    { ...labels, stage: 'demand' },
+                    source.lastDemandPreparationMs / 1000
+                ]
+            ];
+        }));
+        expose('nodelink_source_task_duration_seconds', 'Source task queue and execution timings', 'gauge', ({ snapshot }, worker) => Object.entries(snapshot.taskTimings).flatMap(([task, timing]) => [
+            [
+                { worker, task, stage: 'queue', statistic: 'mean' },
+                timing.queueMeanMs / 1000
+            ],
+            [
+                { worker, task, stage: 'queue', statistic: 'p99' },
+                timing.queueP99Ms / 1000
+            ],
+            [
+                { worker, task, stage: 'execution', statistic: 'mean' },
+                timing.executionMeanMs / 1000
+            ],
+            [
+                { worker, task, stage: 'execution', statistic: 'p99' },
+                timing.executionP99Ms / 1000
+            ]
+        ]));
+    }
     /**
      * Initializes Prometheus metrics collectors.
-     * @throws Error when prom-client is missing while metrics are enabled.
      */
     async initialize() {
         if (this.initialized)
@@ -108,335 +160,222 @@ export default class StatsManager {
             this.initialized = true;
             return;
         }
-        let promClient;
-        try {
-            promClient = (await import('prom-client'));
-        }
-        catch (_e) {
-            logger('error', 'StatsManager', "Metrics are enabled in config but 'prom-client' is not installed.");
-            logger('error', 'StatsManager', "Please install it using 'npm install prom-client' or disable metrics in config.");
-            throw new Error("Optional dependency 'prom-client' is missing.");
-        }
-        const { collectDefaultMetrics, Registry, Counter, Gauge } = promClient;
-        this.promRegister = new Registry();
-        this.promCollectedStats = collectDefaultMetrics({
-            register: this.promRegister
-        });
-        this.promApiRequests = new Counter({
-            name: 'nodelink_api_requests_total',
-            help: 'Total number of API requests',
-            labelNames: ['endpoint'],
-            registers: [this.promRegister]
-        });
-        this.promApiErrors = new Counter({
-            name: 'nodelink_api_errors_total',
-            help: 'Total number of API errors',
-            labelNames: ['endpoint'],
-            registers: [this.promRegister]
-        });
-        this.promSourceRequests = new Counter({
+        const registry = new MetricsRegistry();
+        this.promRegister = registry;
+        registry.collectRuntime();
+        this.registerSourceRuntimeMetrics(registry);
+        const endpointCounter = (name, help, counts) => registry.snapshot({ name, help }, 'counter', () => Object.entries(counts).map(([endpoint, value]) => [
+            { endpoint },
+            value ?? 0
+        ]));
+        endpointCounter('nodelink_api_requests_total', 'Total number of API requests', this.stats.api.requests);
+        endpointCounter('nodelink_api_errors_total', 'Total number of API errors', this.stats.api.errors);
+        this.promRegister.snapshot({
             name: 'nodelink_source_requests_total',
-            help: 'Total number of source requests',
-            labelNames: ['source', 'status'],
-            registers: [this.promRegister]
-        });
-        this.promPlaybackEvents = new Counter({
+            help: 'Total number of source requests'
+        }, 'counter', () => Object.entries(this.stats.sources).flatMap(([source, entry]) => ['success', 'failure'].flatMap((status) => entry[status] ? [[{ source, status }, entry[status]]] : [])));
+        this.promRegister.snapshot({
             name: 'nodelink_playback_events_total',
-            help: 'Total number of playback events',
-            labelNames: ['event_type'],
-            registers: [this.promRegister]
-        });
-        this.promPlayers = new Gauge({
+            help: 'Total number of playback events'
+        }, 'counter', () => Object.entries(this.stats.playback.events).map(([event_type, value]) => [{ event_type }, value]));
+        this.promPlayers = this.promRegister.gauge({
             name: 'nodelink_players',
-            help: 'Total number of players',
-            registers: [this.promRegister]
+            help: 'Total number of players'
         });
-        this.promPlayingPlayers = new Gauge({
+        this.promPlayingPlayers = this.promRegister.gauge({
             name: 'nodelink_playing_players',
-            help: 'Number of currently playing players',
-            registers: [this.promRegister]
+            help: 'Number of currently playing players'
         });
-        this.promUptime = new Gauge({
+        this.promUptime = this.promRegister.gauge({
             name: 'nodelink_uptime_ms',
-            help: 'Server uptime in milliseconds',
-            registers: [this.promRegister]
+            help: 'Server uptime in milliseconds'
         });
-        this.promMemoryFree = new Gauge({
+        this.promMemoryFree = this.promRegister.gauge({
             name: 'nodelink_memory_free_bytes',
-            help: 'Free system memory in bytes',
-            registers: [this.promRegister]
+            help: 'Free system memory in bytes'
         });
-        this.promMemoryUsed = new Gauge({
+        this.promMemoryUsed = this.promRegister.gauge({
             name: 'nodelink_memory_used_bytes',
-            help: 'Used memory in bytes',
-            registers: [this.promRegister]
+            help: 'Used memory in bytes'
         });
-        this.promMemoryAllocated = new Gauge({
+        this.promMemoryAllocated = this.promRegister.gauge({
             name: 'nodelink_memory_allocated_bytes',
-            help: 'Allocated memory in bytes',
-            registers: [this.promRegister]
+            help: 'Allocated memory in bytes'
         });
-        this.promMemoryReservable = new Gauge({
+        this.promMemoryReservable = this.promRegister.gauge({
             name: 'nodelink_memory_reservable_bytes',
-            help: 'Reservable memory in bytes',
-            registers: [this.promRegister]
+            help: 'Reservable memory in bytes'
         });
-        this.promCpuCores = new Gauge({
+        this.promCpuCores = this.promRegister.gauge({
             name: 'nodelink_cpu_cores',
-            help: 'Number of CPU cores',
-            registers: [this.promRegister]
+            help: 'Number of CPU cores'
         });
-        this.promCpuSystemLoad = new Gauge({
+        this.promCpuSystemLoad = this.promRegister.gauge({
             name: 'nodelink_cpu_system_load',
-            help: 'System CPU load average',
-            registers: [this.promRegister]
+            help: 'System CPU load average'
         });
-        this.promCpuNodelinkLoad = new Gauge({
+        this.promCpuNodelinkLoad = this.promRegister.gauge({
             name: 'nodelink_cpu_nodelink_load',
-            help: 'NodeLink CPU load',
-            registers: [this.promRegister]
+            help: 'NodeLink CPU load'
         });
-        this.promFramesSent = new Gauge({
+        this.promFramesSent = this.promRegister.gauge({
             name: 'nodelink_frames_sent',
-            help: 'Total number of audio frames sent',
-            registers: [this.promRegister]
+            help: 'Total number of audio frames sent'
         });
-        this.promFramesNulled = new Gauge({
+        this.promFramesNulled = this.promRegister.gauge({
             name: 'nodelink_frames_nulled',
-            help: 'Total number of nulled audio frames',
-            registers: [this.promRegister]
+            help: 'Total number of nulled audio frames'
         });
-        this.promFramesDeficit = new Gauge({
+        this.promFramesDeficit = this.promRegister.gauge({
             name: 'nodelink_frames_deficit',
-            help: 'Audio frame deficit',
-            registers: [this.promRegister]
+            help: 'Audio frame deficit'
         });
-        this.promFramesExpected = new Gauge({
+        this.promFramesExpected = this.promRegister.gauge({
             name: 'nodelink_frames_expected',
-            help: 'Total number of expected audio frames',
-            registers: [this.promRegister]
+            help: 'Total number of expected audio frames'
         });
-        this.promWorkerPlayers = new Gauge({
-            name: 'nodelink_worker_players',
-            help: 'Number of players per worker',
-            labelNames: ['worker_id', 'worker_pid'],
-            registers: [this.promRegister]
-        });
-        this.promWorkerPlayingPlayers = new Gauge({
-            name: 'nodelink_worker_playing_players',
-            help: 'Number of playing players per worker',
-            labelNames: ['worker_id', 'worker_pid'],
-            registers: [this.promRegister]
-        });
-        this.promWorkerMemoryUsed = new Gauge({
-            name: 'nodelink_worker_memory_used_bytes',
-            help: 'Worker memory used in bytes',
-            labelNames: ['worker_id', 'worker_pid'],
-            registers: [this.promRegister]
-        });
-        this.promWorkerMemoryAllocated = new Gauge({
-            name: 'nodelink_worker_memory_allocated_bytes',
-            help: 'Worker memory allocated in bytes',
-            labelNames: ['worker_id', 'worker_pid'],
-            registers: [this.promRegister]
-        });
-        this.promWorkerCpuLoad = new Gauge({
-            name: 'nodelink_worker_cpu_load',
-            help: 'Worker CPU load',
-            labelNames: ['worker_id', 'worker_pid'],
-            registers: [this.promRegister]
-        });
-        this.promWorkerEventLoopLag = new Gauge({
-            name: 'nodelink_worker_event_loop_lag_ms',
-            help: 'Worker event loop lag in milliseconds',
-            labelNames: ['worker_id', 'worker_pid'],
-            registers: [this.promRegister]
-        });
-        this.promWorkerCommandQueueLength = new Gauge({
-            name: 'nodelink_worker_command_queue_length',
-            help: 'Worker command queue length',
-            labelNames: ['worker_id', 'worker_pid'],
-            registers: [this.promRegister]
-        });
-        this.promWorkerFramesSent = new Gauge({
-            name: 'nodelink_worker_frames_sent',
-            help: 'Audio frames sent by worker',
-            labelNames: ['worker_id', 'worker_pid'],
-            registers: [this.promRegister]
-        });
-        this.promWorkerFramesNulled = new Gauge({
-            name: 'nodelink_worker_frames_nulled',
-            help: 'Audio frames nulled by worker',
-            labelNames: ['worker_id', 'worker_pid'],
-            registers: [this.promRegister]
-        });
-        this.promWorkerFramesDeficit = new Gauge({
-            name: 'nodelink_worker_frames_deficit',
-            help: 'Audio frame deficit by worker',
-            labelNames: ['worker_id', 'worker_pid'],
-            registers: [this.promRegister]
-        });
-        this.promWorkerFramesExpected = new Gauge({
-            name: 'nodelink_worker_frames_expected',
-            help: 'Audio frames expected by worker',
-            labelNames: ['worker_id', 'worker_pid'],
-            registers: [this.promRegister]
-        });
-        this.promWorkerUptime = new Gauge({
-            name: 'nodelink_worker_uptime_seconds',
-            help: 'Worker uptime in seconds',
-            labelNames: ['worker_id', 'worker_pid'],
-            registers: [this.promRegister]
-        });
-        this.promWorkerHealth = new Gauge({
-            name: 'nodelink_worker_health',
-            help: 'Worker health status (1 = healthy, 0 = unhealthy)',
-            labelNames: ['worker_id', 'worker_pid'],
-            registers: [this.promRegister]
-        });
-        this.promTotalWorkers = new Gauge({
+        const workerGauge = (name, help, read) => registry.snapshot({ name, help }, 'gauge', () => Object.entries(this.workers).flatMap(([worker_id, worker]) => {
+            const value = read(worker);
+            return value === undefined
+                ? []
+                : [
+                    [
+                        { worker_id, worker_pid: String(worker.pid ?? '') },
+                        safeNumber(value)
+                    ]
+                ];
+        }));
+        workerGauge('nodelink_worker_players', 'Number of players per worker', ({ stats }) => stats.players ?? 0);
+        workerGauge('nodelink_worker_playing_players', 'Number of playing players per worker', ({ stats }) => stats.playingPlayers ?? 0);
+        workerGauge('nodelink_worker_memory_used_bytes', 'Worker memory used in bytes', ({ stats }) => stats.memory && (stats.memory.used ?? 0));
+        workerGauge('nodelink_worker_memory_allocated_bytes', 'Worker memory allocated in bytes', ({ stats }) => stats.memory && (stats.memory.allocated ?? 0));
+        workerGauge('nodelink_worker_cpu_load', 'Worker CPU load', ({ stats }) => stats.cpu && (stats.cpu.nodelinkLoad ?? 0));
+        workerGauge('nodelink_worker_event_loop_lag_ms', 'Worker event loop lag in milliseconds', ({ stats }) => stats.eventLoopLag);
+        workerGauge('nodelink_worker_command_queue_length', 'Worker command queue length', ({ stats }) => stats.commandQueueLength);
+        workerGauge('nodelink_worker_frames_sent', 'Audio frames sent by worker', ({ stats }) => stats.frameStats && (stats.frameStats.sent ?? 0));
+        workerGauge('nodelink_worker_frames_nulled', 'Audio frames nulled by worker', ({ stats }) => stats.frameStats && (stats.frameStats.nulled ?? 0));
+        workerGauge('nodelink_worker_frames_deficit', 'Audio frame deficit by worker', ({ stats }) => stats.frameStats && (stats.frameStats.deficit ?? 0));
+        workerGauge('nodelink_worker_frames_expected', 'Audio frames expected by worker', ({ stats }) => stats.frameStats && (stats.frameStats.expected ?? 0));
+        workerGauge('nodelink_worker_uptime_seconds', 'Worker uptime in seconds', ({ uptime }) => uptime);
+        workerGauge('nodelink_worker_health', 'Worker health status (1 = healthy, 0 = unhealthy)', ({ health }) => (health === undefined ? undefined : Number(health)));
+        this.promTotalWorkers = this.promRegister.gauge({
             name: 'nodelink_total_workers',
-            help: 'Total number of active workers',
-            registers: [this.promRegister]
+            help: 'Total number of active workers'
         });
-        this.promWorkerRestarts = new Counter({
+        this.promWorkerRestarts = this.promRegister.counter({
             name: 'nodelink_worker_restarts_total',
             help: 'Total number of worker restarts',
-            labelNames: ['worker_id'],
-            registers: [this.promRegister]
+            labelNames: ['worker_id']
         });
-        this.promWorkerFailures = new Counter({
+        this.promWorkerFailures = this.promRegister.counter({
             name: 'nodelink_worker_failures_total',
             help: 'Total number of worker failures',
-            labelNames: ['worker_id', 'exit_code'],
-            registers: [this.promRegister]
+            labelNames: ['worker_id', 'exit_code']
         });
-        this.promCommandQueueSize = new Gauge({
+        this.promCommandQueueSize = this.promRegister.gauge({
             name: 'nodelink_command_queue_size',
-            help: 'Total size of command queue across all workers',
-            registers: [this.promRegister]
+            help: 'Total size of command queue across all workers'
         });
-        this.promCommandExecutionTime = new Gauge({
+        this.promCommandExecutionTime = this.promRegister.gauge({
             name: 'nodelink_command_execution_time_ms',
             help: 'Command execution time in milliseconds',
-            labelNames: ['command_type', 'worker_id'],
-            registers: [this.promRegister]
+            labelNames: ['command_type', 'worker_id']
         });
-        this.promCommandTimeouts = new Counter({
+        this.promCommandTimeouts = this.promRegister.counter({
             name: 'nodelink_command_timeouts_total',
             help: 'Total number of command timeouts',
-            labelNames: ['command_type'],
-            registers: [this.promRegister]
+            labelNames: ['command_type']
         });
-        this.promCommandRetries = new Counter({
+        this.promCommandRetries = this.promRegister.counter({
             name: 'nodelink_command_retries_total',
             help: 'Total number of command retries',
-            labelNames: ['command_type'],
-            registers: [this.promRegister]
+            labelNames: ['command_type']
         });
-        this.promPlayerRestorations = new Counter({
+        this.promPlayerRestorations = this.promRegister.counter({
             name: 'nodelink_player_restorations_total',
             help: 'Total number of player restorations',
-            labelNames: ['worker_id'],
-            registers: [this.promRegister]
+            labelNames: ['worker_id']
         });
-        this.promPlayerDestructions = new Counter({
+        this.promPlayerDestructions = this.promRegister.counter({
             name: 'nodelink_player_destructions_total',
             help: 'Total number of player destructions',
-            labelNames: ['session_id', 'reason'],
-            registers: [this.promRegister]
+            labelNames: ['session_id', 'reason']
         });
-        this.promTrackLoads = new Counter({
+        this.promTrackLoads = this.promRegister.counter({
             name: 'nodelink_track_loads_total',
             help: 'Total number of track loads',
-            labelNames: ['source', 'status'],
-            registers: [this.promRegister]
+            labelNames: ['source', 'status']
         });
-        this.promTrackLoadDuration = new Gauge({
+        this.promTrackLoadDuration = this.promRegister.gauge({
             name: 'nodelink_track_load_duration_ms',
             help: 'Track load duration in milliseconds',
-            labelNames: ['source'],
-            registers: [this.promRegister]
+            labelNames: ['source']
         });
-        this.promStreamErrors = new Counter({
+        this.promStreamErrors = this.promRegister.counter({
             name: 'nodelink_stream_errors_total',
             help: 'Total number of stream errors',
-            labelNames: ['error_type', 'source'],
-            registers: [this.promRegister]
+            labelNames: ['error_type', 'source']
         });
-        this.promPlayerStuck = new Counter({
+        this.promPlayerStuck = this.promRegister.counter({
             name: 'nodelink_player_stuck_total',
             help: 'Total number of stuck players',
-            labelNames: ['guild_id', 'reason'],
-            registers: [this.promRegister]
+            labelNames: ['guild_id', 'reason']
         });
-        this.promVoiceConnections = new Gauge({
+        this.promVoiceConnections = this.promRegister.gauge({
             name: 'nodelink_voice_connections',
-            help: 'Number of active voice connections',
-            registers: [this.promRegister]
+            help: 'Number of active voice connections'
         });
-        this.promVoiceConnectionErrors = new Counter({
+        this.promVoiceConnectionErrors = this.promRegister.counter({
             name: 'nodelink_voice_connection_errors_total',
             help: 'Total number of voice connection errors',
-            labelNames: ['error_type'],
-            registers: [this.promRegister]
+            labelNames: ['error_type']
         });
-        this.promWebsocketConnections = new Gauge({
+        this.promWebsocketConnections = this.promRegister.gauge({
             name: 'nodelink_websocket_connections',
-            help: 'Number of active WebSocket connections',
-            registers: [this.promRegister]
+            help: 'Number of active WebSocket connections'
         });
-        this.promWebsocketMessages = new Counter({
+        this.promWebsocketMessages = this.promRegister.counter({
             name: 'nodelink_websocket_messages_total',
             help: 'Total number of WebSocket messages',
-            labelNames: ['direction', 'op_type'],
-            registers: [this.promRegister]
+            labelNames: ['direction', 'op_type']
         });
-        this.promSessionResumes = new Counter({
+        this.promSessionResumes = this.promRegister.counter({
             name: 'nodelink_session_resumes_total',
             help: 'Total number of session resumes',
-            labelNames: ['client_name', 'success'],
-            registers: [this.promRegister]
+            labelNames: ['client_name', 'success']
         });
-        this.promRoutePlannerIps = new Gauge({
+        this.promRoutePlannerIps = this.promRegister.gauge({
             name: 'nodelink_route_planner_ips',
-            help: 'Number of available IPs in route planner',
-            registers: [this.promRegister]
+            help: 'Number of available IPs in route planner'
         });
-        this.promRoutePlannerBannedIps = new Gauge({
+        this.promRoutePlannerBannedIps = this.promRegister.gauge({
             name: 'nodelink_route_planner_banned_ips',
-            help: 'Number of banned IPs in route planner',
-            registers: [this.promRegister]
+            help: 'Number of banned IPs in route planner'
         });
-        this.promLyricsRequests = new Counter({
+        this.promLyricsRequests = this.promRegister.counter({
             name: 'nodelink_lyrics_requests_total',
             help: 'Total number of lyrics requests',
-            labelNames: ['provider', 'status'],
-            registers: [this.promRegister]
+            labelNames: ['provider', 'status']
         });
-        this.promFilterUsage = new Counter({
+        this.promFilterUsage = this.promRegister.counter({
             name: 'nodelink_filter_usage_total',
             help: 'Total number of filter usage',
-            labelNames: ['filter_type'],
-            registers: [this.promRegister]
+            labelNames: ['filter_type']
         });
-        this.promHttpRequestDuration = new Gauge({
+        this.promHttpRequestDuration = this.promRegister.gauge({
             name: 'nodelink_http_request_duration_ms',
             help: 'HTTP request duration in milliseconds',
-            labelNames: ['endpoint', 'method', 'status_code'],
-            registers: [this.promRegister]
+            labelNames: ['endpoint', 'method', 'status_code']
         });
-        this.promRateLimitHits = new Counter({
+        this.promRateLimitHits = this.promRegister.counter({
             name: 'nodelink_rate_limit_hits_total',
             help: 'Total number of rate limit hits',
-            labelNames: ['endpoint', 'ip'],
-            registers: [this.promRegister]
+            labelNames: ['endpoint', 'ip']
         });
-        this.promDosProtectionBlocks = new Counter({
+        this.promDosProtectionBlocks = this.promRegister.counter({
             name: 'nodelink_dos_protection_blocks_total',
             help: 'Total number of DoS protection blocks',
-            labelNames: ['ip', 'reason'],
-            registers: [this.promRegister]
+            labelNames: ['ip', 'reason']
         });
         this.initialized = true;
         logger('info', 'StatsManager', 'Prometheus metrics initialized.');
@@ -461,9 +400,6 @@ export default class StatsManager {
     incrementApiRequest(endpoint) {
         const sanitized = this._sanitizeEndpoint(endpoint);
         this._incrementEndpointCounter(this.stats.api.requests, sanitized);
-        if (this.promApiRequests) {
-            this.promApiRequests.inc({ endpoint: sanitized });
-        }
     }
     /**
      * Increments the API error counter for an endpoint.
@@ -472,9 +408,6 @@ export default class StatsManager {
     incrementApiError(endpoint) {
         const sanitized = this._sanitizeEndpoint(endpoint);
         this._incrementEndpointCounter(this.stats.api.errors, sanitized);
-        if (this.promApiErrors) {
-            this.promApiErrors.inc({ endpoint: sanitized });
-        }
     }
     /**
      * Increments the success counter for a source.
@@ -484,9 +417,6 @@ export default class StatsManager {
         const sourceKey = source || 'unknown';
         const entry = this._initSource(sourceKey);
         entry.success++;
-        if (this.promSourceRequests) {
-            this.promSourceRequests.inc({ source: sourceKey, status: 'success' });
-        }
     }
     /**
      * Increments the failure counter for a source.
@@ -496,9 +426,6 @@ export default class StatsManager {
         const sourceKey = source || 'unknown';
         const entry = this._initSource(sourceKey);
         entry.failure++;
-        if (this.promSourceRequests) {
-            this.promSourceRequests.inc({ source: sourceKey, status: 'failure' });
-        }
     }
     /**
      * Increments the playback event counter.
@@ -507,9 +434,6 @@ export default class StatsManager {
     incrementPlaybackEvent(eventType) {
         const key = eventType || 'unknown';
         this.stats.playback.events[key] = (this.stats.playback.events[key] || 0) + 1;
-        if (this.promPlaybackEvents) {
-            this.promPlaybackEvents.inc({ event_type: key });
-        }
     }
     /**
      * Updates gauge metrics using the latest stats payloads.
@@ -547,9 +471,8 @@ export default class StatsManager {
                 this.promFramesDeficit?.set(0);
                 this.promFramesExpected?.set(0);
             }
-            if (workerMetrics && this.promWorkerPlayers) {
+            if (workerMetrics)
                 this._updateWorkerMetrics(workerMetrics);
-            }
         }
         catch (error) {
             const message = error instanceof Error ? error.message : String(error);
@@ -770,7 +693,12 @@ export default class StatsManager {
             statusCode &&
             Number.isFinite(durationMs)) {
             const sanitized = this._sanitizeEndpoint(endpoint);
-            this.promHttpRequestDuration.set({ endpoint: sanitized, method, status_code: String(statusCode) }, durationMs);
+            const requests = this.stats.api.requests;
+            const label = !Object.hasOwn(requests, sanitized) &&
+                Object.keys(requests).length >= MAX_ENDPOINT_ENTRIES
+                ? 'others'
+                : sanitized;
+            this.promHttpRequestDuration.set({ endpoint: label, method, status_code: String(statusCode) }, durationMs);
         }
     }
     /**
@@ -818,6 +746,7 @@ export default class StatsManager {
         if (!endpoint || typeof endpoint !== 'string')
             return 'unknown';
         const sanitized = endpoint
+            .split(/[?#]/, 1)[0]
             .replace(/\/sessions\/[A-Za-z0-9]+/g, '/sessions/:sessionId')
             .replace(/\/players\/[0-9]+/g, '/players/:guildId')
             .replace(/\/tracks\/[A-Za-z0-9_-]+/g, '/tracks/:identifier');
@@ -832,8 +761,8 @@ export default class StatsManager {
      * @internal
      */
     _incrementEndpointCounter(counter, endpoint) {
-        if (Object.keys(counter).length > MAX_ENDPOINT_ENTRIES &&
-            counter[endpoint] === undefined) {
+        if (!Object.hasOwn(counter, endpoint) &&
+            Object.keys(counter).length >= MAX_ENDPOINT_ENTRIES) {
             counter.others = (counter.others || 0) + 1;
             return;
         }
@@ -861,50 +790,36 @@ export default class StatsManager {
      * @internal
      */
     _updateWorkerMetrics(workerMetrics) {
-        if (!this.promWorkerPlayers)
-            return;
-        try {
-            const totalQueueSize = Object.values(workerMetrics).reduce((sum, worker) => sum + safeNumber(worker.stats.commandQueueLength), 0);
-            this.promCommandQueueSize?.set(totalQueueSize);
-            this.promTotalWorkers?.set(Object.keys(workerMetrics).length);
-            for (const [uniqueWorkerId, workerData] of Object.entries(workerMetrics)) {
-                const { pid, stats, health, uptime } = workerData;
-                const labels = {
-                    worker_id: String(uniqueWorkerId),
-                    worker_pid: String(pid ?? '')
-                };
-                this.promWorkerPlayers.set(labels, safeNumber(stats.players));
-                this.promWorkerPlayingPlayers?.set(labels, safeNumber(stats.playingPlayers));
-                if (stats.memory) {
-                    this.promWorkerMemoryUsed?.set(labels, safeNumber(stats.memory.used));
-                    this.promWorkerMemoryAllocated?.set(labels, safeNumber(stats.memory.allocated));
-                }
-                if (stats.cpu) {
-                    this.promWorkerCpuLoad?.set(labels, safeNumber(stats.cpu.nodelinkLoad));
-                }
-                if (stats.eventLoopLag !== undefined && this.promWorkerEventLoopLag) {
-                    this.promWorkerEventLoopLag.set(labels, safeNumber(stats.eventLoopLag));
-                }
-                if (stats.commandQueueLength !== undefined) {
-                    this.promWorkerCommandQueueLength?.set(labels, safeNumber(stats.commandQueueLength));
-                }
-                if (stats.frameStats) {
-                    this.promWorkerFramesSent?.set(labels, safeNumber(stats.frameStats.sent));
-                    this.promWorkerFramesNulled?.set(labels, safeNumber(stats.frameStats.nulled));
-                    this.promWorkerFramesDeficit?.set(labels, safeNumber(stats.frameStats.deficit));
-                    this.promWorkerFramesExpected?.set(labels, safeNumber(stats.frameStats.expected));
-                }
-                if (uptime !== undefined) {
-                    this.promWorkerUptime?.set(labels, safeNumber(uptime));
-                }
-                if (health !== undefined) {
-                    this.promWorkerHealth?.set(labels, health ? 1 : 0);
-                }
+        const next = {};
+        let queueSize = 0;
+        let voiceConnections = 0;
+        for (const [id, worker] of Object.entries(workerMetrics)) {
+            const { stats } = worker;
+            queueSize += safeNumber(stats.commandQueueLength);
+            voiceConnections += safeNumber(stats.voiceConnections);
+            const previous = this.workers[id];
+            if (!previous || previous.pid !== worker.pid) {
+                next[id] = worker;
+                continue;
             }
+            // A worker can omit optional fields while a sampler is unavailable.
+            next[id] = {
+                ...worker,
+                health: worker.health ?? previous.health,
+                uptime: worker.uptime ?? previous.uptime,
+                stats: {
+                    ...stats,
+                    memory: stats.memory ?? previous.stats.memory,
+                    cpu: stats.cpu ?? previous.stats.cpu,
+                    eventLoopLag: stats.eventLoopLag ?? previous.stats.eventLoopLag,
+                    commandQueueLength: stats.commandQueueLength ?? previous.stats.commandQueueLength,
+                    frameStats: stats.frameStats ?? previous.stats.frameStats
+                }
+            };
         }
-        catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            logger('error', 'StatsManager', `Failed to update worker metrics: ${message}`);
-        }
+        this.workers = next;
+        this.promCommandQueueSize?.set(queueSize);
+        this.promTotalWorkers?.set(Object.keys(next).length);
+        this.setVoiceConnections(voiceConnections);
     }
 }
