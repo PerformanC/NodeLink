@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { channel } from 'node:diagnostics_channel'
+import { IncomingMessage } from 'node:http'
 import { PassThrough, Readable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import HLSHandler from '../../playback/hls/HLSHandler.ts'
@@ -68,6 +69,7 @@ const VISITOR_DATA_INTERVAL = 3_600_000
 
 /** PassThrough buffer size. 48KB = ~3s of 128kbps Opus, enough to cover reconnect gaps. */
 const STREAM_BUFFER_SIZE = 48 * 1024
+const RANGE_TIMEOUT_MS = 30000
 
 /** WebM Cluster element header bytes (0x1F, 0x43, 0xB6, 0x75). */
 const WEBM_CLUSTER_MAGIC = Buffer.from([0x1f, 0x43, 0xb6, 0x75])
@@ -4401,14 +4403,7 @@ export default class YouTubeSource implements SourceVariantHandler {
     let refreshAttempts = 0
     let consecutiveResets = 0
     let cleanChunks = 0
-    let activeResponseStream:
-      | (NodeJS.ReadableStream & {
-          destroyed: boolean
-          destroy: () => void
-          resume: () => void
-          pause: () => void
-        })
-      | null = null
+    let activeResponseStream: Readable | null = null
 
     let bandwidthEstimate = this.bandwidthEstimate || 128_000
     const updateBandwidthEstimate = (
@@ -4431,6 +4426,11 @@ export default class YouTubeSource implements SourceVariantHandler {
     const onDrain = () => {
       isBackpressured = false
       if (activeResponseStream && !activeResponseStream.destroyed) {
+        if (
+          activeResponseStream instanceof IncomingMessage &&
+          !activeResponseStream.complete
+        )
+          activeResponseStream.setTimeout(RANGE_TIMEOUT_MS)
         activeResponseStream.resume()
       }
     }
@@ -4645,7 +4645,7 @@ export default class YouTubeSource implements SourceVariantHandler {
 
       const ABS_MIN_BYTES = 64 * 1024
       const ABS_MAX_BYTES = 512 * 1024
-      const HEALTHY_MAX_BYTES = 4 * 1024 * 1024
+      const HEALTHY_MAX_BYTES = 1024 * 1024
       const CLEAN_TO_UNLOCK = 3
 
       const trackBytesPerSecond =
@@ -4824,7 +4824,7 @@ export default class YouTubeSource implements SourceVariantHandler {
             method: 'GET',
             streamOnly: true,
             proxy: proxyToUse,
-            timeout: 30000,
+            timeout: RANGE_TIMEOUT_MS,
             signal: additionalData?.signal,
             headers: {
               Range: rangeHeader,
@@ -4992,12 +4992,7 @@ export default class YouTubeSource implements SourceVariantHandler {
             return
           }
 
-          const responseStream = result.stream as NodeJS.ReadableStream & {
-            destroyed: boolean
-            destroy: () => void
-            pause: () => void
-            resume: () => void
-          }
+          const responseStream = result.stream as Readable
 
           activeResponseStream = responseStream
           let bytesThisChunk = 0
@@ -5055,6 +5050,12 @@ export default class YouTubeSource implements SourceVariantHandler {
               if (dataToWrite && dataToWrite.length > 0) {
                 if (!stream.write(dataToWrite)) {
                   isBackpressured = true
+                  /* INFO: A full audio buffer can pause socket reads longer than the network idle timeout. */
+                  if (
+                    responseStream instanceof IncomingMessage &&
+                    !responseStream.complete
+                  )
+                    responseStream.setTimeout(0)
                   responseStream.pause()
                 }
               }
@@ -5139,11 +5140,6 @@ export default class YouTubeSource implements SourceVariantHandler {
         } catch (err) {
           if (isDestroyed || cancelSignal.aborted) return
           const error = err as Error & { code?: string }
-          if (fixedUrl) {
-            cleanup(error)
-            return
-          }
-
           if (
             error.code === 'ECONNRESET' ||
             error.code === 'ERR_STREAM_DESTROYED'
@@ -5159,10 +5155,16 @@ export default class YouTubeSource implements SourceVariantHandler {
                 'YouTube',
                 `Buffer-drain recovery at ${totalBytesReceived} bytes (consecutive resets cleared).`
               )
-              if (stream.writableLength > 0) {
+              if (stream.writableNeedDrain) {
                 await waitForDrainOrClose()
               }
               continue
+            }
+
+            /* INFO: Cached URLs can resume at the next byte but must not switch media during playback. */
+            if (fixedUrl && consecutiveResets >= 2) {
+              cleanup(error)
+              return
             }
 
             logger(
@@ -5198,6 +5200,11 @@ export default class YouTubeSource implements SourceVariantHandler {
             } else {
               continue
             }
+          }
+
+          if (fixedUrl) {
+            cleanup(error)
+            return
           }
 
           if (

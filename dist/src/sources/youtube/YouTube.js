@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
+import { IncomingMessage } from 'node:http';
 import { PassThrough, Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import HLSHandler from '../../playback/hls/HLSHandler.js';
@@ -20,6 +21,7 @@ const MAX_URL_REFRESH = 10;
 const VISITOR_DATA_INTERVAL = 3_600_000;
 /** PassThrough buffer size. 48KB = ~3s of 128kbps Opus, enough to cover reconnect gaps. */
 const STREAM_BUFFER_SIZE = 48 * 1024;
+const RANGE_TIMEOUT_MS = 30000;
 /** WebM Cluster element header bytes (0x1F, 0x43, 0xB6, 0x75). */
 const WEBM_CLUSTER_MAGIC = Buffer.from([0x1f, 0x43, 0xb6, 0x75]);
 /** Header probe windows (bytes) for the Cluster search on seek. Long
@@ -3306,6 +3308,9 @@ export default class YouTubeSource {
         const onDrain = () => {
             isBackpressured = false;
             if (activeResponseStream && !activeResponseStream.destroyed) {
+                if (activeResponseStream instanceof IncomingMessage &&
+                    !activeResponseStream.complete)
+                    activeResponseStream.setTimeout(RANGE_TIMEOUT_MS);
                 activeResponseStream.resume();
             }
         };
@@ -3461,7 +3466,7 @@ export default class YouTubeSource {
             let targetSeconds = INITIAL_TARGET_SECONDS;
             const ABS_MIN_BYTES = 64 * 1024;
             const ABS_MAX_BYTES = 512 * 1024;
-            const HEALTHY_MAX_BYTES = 4 * 1024 * 1024;
+            const HEALTHY_MAX_BYTES = 1024 * 1024;
             const CLEAN_TO_UNLOCK = 3;
             const trackBytesPerSecond = contentLength > 0 && decodedTrack.length > 0
                 ? contentLength / (decodedTrack.length / 1000)
@@ -3601,7 +3606,7 @@ export default class YouTubeSource {
                         method: 'GET',
                         streamOnly: true,
                         proxy: proxyToUse,
-                        timeout: 30000,
+                        timeout: RANGE_TIMEOUT_MS,
                         signal: additionalData?.signal,
                         headers: {
                             Range: rangeHeader,
@@ -3769,6 +3774,10 @@ export default class YouTubeSource {
                             if (dataToWrite && dataToWrite.length > 0) {
                                 if (!stream.write(dataToWrite)) {
                                     isBackpressured = true;
+                                    /* INFO: A full audio buffer can pause socket reads longer than the network idle timeout. */
+                                    if (responseStream instanceof IncomingMessage &&
+                                        !responseStream.complete)
+                                        responseStream.setTimeout(0);
                                     responseStream.pause();
                                 }
                             }
@@ -3846,10 +3855,6 @@ export default class YouTubeSource {
                     if (isDestroyed || cancelSignal.aborted)
                         return;
                     const error = err;
-                    if (fixedUrl) {
-                        cleanup(error);
-                        return;
-                    }
                     if (error.code === 'ECONNRESET' ||
                         error.code === 'ERR_STREAM_DESTROYED') {
                         bandwidthEstimate = Math.max(128_000, bandwidthEstimate * 0.7);
@@ -3858,10 +3863,15 @@ export default class YouTubeSource {
                             consecutiveResets = 0;
                             isBackpressured = false;
                             logger('debug', 'YouTube', `Buffer-drain recovery at ${totalBytesReceived} bytes (consecutive resets cleared).`);
-                            if (stream.writableLength > 0) {
+                            if (stream.writableNeedDrain) {
                                 await waitForDrainOrClose();
                             }
                             continue;
+                        }
+                        /* INFO: Cached URLs can resume at the next byte but must not switch media during playback. */
+                        if (fixedUrl && consecutiveResets >= 2) {
+                            cleanup(error);
+                            return;
                         }
                         logger('warn', 'YouTube', `Connection reset at ${totalBytesReceived} bytes.`);
                         // Try same URL first (it's probably still valid) since it takes ~6 hours for an URL to expire
@@ -3883,6 +3893,10 @@ export default class YouTubeSource {
                         else {
                             continue;
                         }
+                    }
+                    if (fixedUrl) {
+                        cleanup(error);
+                        return;
                     }
                     if (error.message?.includes('403') ||
                         error.message?.includes('404')) {
