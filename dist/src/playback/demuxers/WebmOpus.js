@@ -263,7 +263,11 @@ class WebmBaseDemuxer extends Transform {
     timecodeScaleNs;
     cleanedUp;
     constructor(options = {}) {
-        super({ readableObjectMode: true, ...options });
+        super({
+            readableObjectMode: true,
+            writableHighWaterMark: 16 * 1024,
+            ...options
+        });
         this.on('error', (err) => {
             const errorCode = String(err.code ?? '');
             const expectedCancellation = errorCode === 'ERR_STREAM_PREMATURE_CLOSE' ||

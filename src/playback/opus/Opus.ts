@@ -15,8 +15,15 @@ const require = createRequire(import.meta.url)
 const OPUS_MAX_PACKET_SIZE = 4000
 const OPUS_MAX_PACKET_DURATION_MS = 120
 const PCM_SAMPLE_BYTES = 2
+const PCM_QUEUE_FRAMES = 2
+const OPUS_FRAMES_PER_SECOND = 50
 
-// ^^ @toddynnn/voice-opus related, the encodeInto() functions does not check for MAX_PACKET_SIZE, unlike the encode().
+/*
+  INFO: encodeInto and decodeInto run synchronously. Copy each result before
+    push() can re-enter the pipeline and overwrite the shared scratch buffer.
+*/
+const encodedScratch = Buffer.allocUnsafeSlow(OPUS_MAX_PACKET_SIZE)
+let pcmScratch: Buffer = Buffer.alloc(0)
 
 const OPUS_CTL = {
   BITRATE: 4002,
@@ -107,7 +114,6 @@ export class Encoder extends Transform {
   private frameBytes: number
   private leftover: Buffer | null
   private leftoverStorage: Buffer | null
-  private encodedScratch: Buffer | null
 
   constructor({
     rate = 48000,
@@ -122,16 +128,19 @@ export class Encoder extends Transform {
     application?: OpusApplication | number | string
     complexity?: number
   } = {}) {
-    super({ readableObjectMode: true })
+    const frameBytes = frameSize * channels * PCM_SAMPLE_BYTES
+    super({
+      readableObjectMode: true,
+      writableHighWaterMark: frameBytes * PCM_QUEUE_FRAMES
+    })
 
     const { instance, lib } = _createInstance(rate, channels, application)
     this.enc = instance as OpusEncoderInstance
     this.lib = lib
     this.frameSize = frameSize
-    this.frameBytes = frameSize * channels * PCM_SAMPLE_BYTES
+    this.frameBytes = frameBytes
     this.leftover = null
     this.leftoverStorage = null
-    this.encodedScratch = Buffer.allocUnsafe(OPUS_MAX_PACKET_SIZE)
     /* INFO: An omitted complexity preserves the selected codec library's default. */
     if (complexity !== undefined) {
       _applyCtl(this.enc, this.lib.name, OPUS_CTL.COMPLEXITY, complexity)
@@ -173,16 +182,17 @@ export class Encoder extends Transform {
 
     for (let i = 0; i < frames; i++) {
       const off = i * this.frameBytes
-      const frame = buf.subarray(off, off + this.frameBytes)
+      const frame =
+        buf.length === this.frameBytes
+          ? buf
+          : buf.subarray(off, off + this.frameBytes)
 
       try {
         let encoded: Buffer
-        if (this.enc.encodeInto && this.encodedScratch) {
-          const written = this.enc.encodeInto(frame, this.encodedScratch)
-          // allocUnsafe + copy avoids the intermediate subarray view object
-          // that Buffer.from(subarray) would allocate per frame (50/s/player).
+        if (this.enc.encodeInto) {
+          const written = this.enc.encodeInto(frame, encodedScratch)
           encoded = Buffer.allocUnsafe(written)
-          this.encodedScratch.copy(encoded, 0, 0, written)
+          encodedScratch.copy(encoded, 0, 0, written)
         } else {
           encoded =
             this.lib.name === 'opusscript'
@@ -226,7 +236,6 @@ export class Encoder extends Transform {
       this.enc.delete()
     }
     this.enc = null
-    this.encodedScratch = null
     if (this.leftover) {
       if (this.leftoverStorage) bufferPool.release(this.leftoverStorage)
       this.leftover = null
@@ -260,22 +269,27 @@ export class Encoder extends Transform {
 export class Decoder extends Transform {
   private dec: OpusDecoderInstance | null
   private lib: OpusLibrary
-  private pcmScratch: Buffer | null
 
   constructor({
     rate = 48000,
     channels = 2
   }: { rate?: number; channels?: number } = {}) {
-    super({ readableObjectMode: false })
+    const samplesPerFrame = rate / OPUS_FRAMES_PER_SECOND
+    const frameBytes = samplesPerFrame * channels * PCM_SAMPLE_BYTES
+    super({
+      readableHighWaterMark: frameBytes * PCM_QUEUE_FRAMES,
+      writableHighWaterMark: 4096
+    })
     const { instance, lib } = _createInstance(rate, channels, 'voip')
     this.dec = instance as OpusDecoderInstance
     this.lib = lib
     const maxSamplesPerChannel = Math.ceil(
       (rate * OPUS_MAX_PACKET_DURATION_MS) / 1000
     )
-    this.pcmScratch = Buffer.allocUnsafe(
-      maxSamplesPerChannel * channels * PCM_SAMPLE_BYTES
-    )
+    const bytes = maxSamplesPerChannel * channels * PCM_SAMPLE_BYTES
+    if (this.dec.decodeInto && pcmScratch.length < bytes) {
+      pcmScratch = Buffer.allocUnsafeSlow(bytes)
+    }
   }
 
   override _transform(
@@ -285,15 +299,10 @@ export class Decoder extends Transform {
   ): void {
     try {
       if (!this.dec) throw new Error('Decoder not ready.')
-      if (this.dec.decodeInto && this.pcmScratch) {
-        const written = this.dec.decodeInto(chunk, this.pcmScratch)
-        // Copy because stream consumers may retain the chunk after this call.
-        // pushing it to scratch would result:
-        // the scratch subarray would allow the next frame to overwrite queued audio, causing corruption.
-        // and its also required by ownership boundary btw.
-        // allocUnsafe + copy avoids the intermediate subarray view per frame.
+      if (this.dec.decodeInto) {
+        const written = this.dec.decodeInto(chunk, pcmScratch)
         const out = Buffer.allocUnsafe(written)
-        this.pcmScratch.copy(out, 0, 0, written)
+        pcmScratch.copy(out, 0, 0, written)
         this.push(out)
       } else {
         this.push(this.dec.decode(chunk))
@@ -309,7 +318,6 @@ export class Decoder extends Transform {
       this.dec.delete()
     }
     this.dec = null
-    this.pcmScratch = null
     cb(err)
   }
 }

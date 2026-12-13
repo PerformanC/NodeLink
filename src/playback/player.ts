@@ -1531,7 +1531,7 @@ export class Player {
 
     if ((fetchedStream as { on?: unknown }).on) {
       const eventStream = fetchedStream as unknown as VoiceAudioStream
-      const profilerTap = new PassThrough()
+      const profilerTap = new PassThrough({ highWaterMark: 16 * 1024 })
       const profilerHandler = (chunk: Buffer | Uint8Array | string) => {
         const size =
           typeof chunk === 'string'

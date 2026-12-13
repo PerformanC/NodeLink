@@ -52,8 +52,6 @@ import WebmOpusDemuxer, {
 import { Decoder as OpusDecoder, Encoder as OpusEncoder } from '../opus/Opus.ts'
 import { RingBuffer } from '../structs/RingBuffer.ts'
 import { FadeTransformer } from './FadeTransformer.ts'
-import { TapeTransformer } from './TapeTransformer.ts'
-import { ScratchTransformer } from './ScratchTransformer.ts'
 import { FlowController } from './FlowController.ts'
 import { FiltersManager } from './filtersManager.ts'
 import {
@@ -717,40 +715,6 @@ const _createSeekableProxyRequest = (
     stream.statusCode = response.statusCode
     stream.headers = response.headers
     return stream
-  }
-}
-
-/**
- * Immutable counter of processed frames.
- * Ensures the song position in Lavalink doesn't break when using Nightcore/Vaporwave.
- */
-class PCMFrameCounter extends Transform {
-  private totalFrames = 0
-  private sampleRate: number
-  private bytesPerFrame: number
-
-  constructor(
-    sampleRate = 48000,
-    channels = 2,
-    sampleFormat: 's16le' | 'f32le' = 's16le'
-  ) {
-    super()
-    this.sampleRate = sampleRate
-    this.bytesPerFrame = channels * (sampleFormat === 'f32le' ? 4 : 2)
-  }
-
-  override _transform(
-    chunk: Buffer,
-    _encoding: BufferEncoding,
-    callback: TransformCallback
-  ): void {
-    this.totalFrames += chunk.length / this.bytesPerFrame
-    this.push(chunk)
-    callback()
-  }
-
-  getConsumedMs(): number {
-    return (this.totalFrames / this.sampleRate) * 1000
   }
 }
 
@@ -2520,7 +2484,7 @@ class WebmOpusSeekTrimTransform extends Transform {
 
 class StreamAudioResource extends BaseAudioResource {
   private nodelink: NodeLink
-  private frameCounter: PCMFrameCounter | null = null
+  private pcmBytesPerMs = 0
   private opusPassthrough: OpusPassthroughTransform | null = null
   private protectedLimiterOutput: ProtectedLimiterOutput | null = null
   private readonly webmSeekTimeMs: number | null
@@ -2884,17 +2848,17 @@ class StreamAudioResource extends BaseAudioResource {
     processingMode: AudioProcessingMode = 'legacy',
     preparedProtectedInterceptors: Transform[] = []
   ): void {
-    const frameCounter = new PCMFrameCounter(
-      AUDIO_CONFIG.sampleRate,
-      AUDIO_CONFIG.channels,
-      processingMode === 'protected' ? 'f32le' : 's16le'
-    )
-    this.frameCounter = frameCounter // Saves the reference to get the time later
-
+    const sampleBytes =
+      processingMode === 'protected'
+        ? Float32Array.BYTES_PER_ELEMENT
+        : Int16Array.BYTES_PER_ELEMENT
+    const interleavedBytes = AUDIO_CONFIG.channels * sampleBytes
+    this.pcmBytesPerMs = (AUDIO_CONFIG.sampleRate * interleavedBytes) / 1000
+    /* INFO: Use two 20 ms PCM frames for backpressure in both s16le and f32le. */
     const filters = new FiltersManager(
       nodelink,
       initialFilters,
-      {},
+      { highWaterMark: AUDIO_CONFIG.frameSize * interleavedBytes * 2 },
       processingMode
     )
     const volumeTransformer = new VolumeTransformer({
@@ -2969,8 +2933,6 @@ class StreamAudioResource extends BaseAudioResource {
       streams.push(crossfadeController)
       this.pipes?.push(crossfadeController)
     }
-    streams.push(frameCounter)
-    this.pipes?.push(frameCounter)
     if (silenceDetector) {
       streams.push(silenceDetector)
       this.pipes?.push(silenceDetector)
@@ -3031,11 +2993,10 @@ class StreamAudioResource extends BaseAudioResource {
   }
 
   getConsumedMs(): number {
-    return (
-      this.opusPassthrough?.getConsumedMs() ??
-      this.frameCounter?.getConsumedMs() ??
-      0
-    )
+    if (this.opusPassthrough) return this.opusPassthrough.getConsumedMs()
+    if (!this.pcmBytesPerMs) return 0
+    const filters = this.pipes?.find((p) => p instanceof FiltersManager)
+    return filters ? filters.inputBytes / this.pcmBytesPerMs : 0
   }
 
   override getAudioProcessingTelemetry() {
@@ -3048,9 +3009,7 @@ class StreamAudioResource extends BaseAudioResource {
 
   override getEffectiveRate(): number {
     if (this.opusPassthrough) return this.opusPassthrough.getEffectiveRate()
-    const filters = this.pipes?.find((p) => p instanceof FiltersManager) as
-      | FiltersManager
-      | undefined
+    const filters = this.pipes?.find((p) => p instanceof FiltersManager)
     const flowController = this.pipes?.find(
       (p) => p instanceof FlowController
     ) as FlowController | undefined

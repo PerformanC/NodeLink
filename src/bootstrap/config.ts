@@ -1,3 +1,5 @@
+import cluster from 'node:cluster'
+import * as nodeModule from 'node:module'
 import { resolve as resolvePath } from 'node:path'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
@@ -102,6 +104,13 @@ async function _loadDefaultConfig(): Promise<{
 }
 
 async function loadBootstrapConfig(): Promise<ResolvedBootstrapConfig> {
+  /*
+    INFO: Even compiled workers can load config.ts. Reuse Node's stripped
+      source so each process doesn't need to initialize the TypeScript parser.
+    SOURCES:
+      - https://nodejs.org/api/module.html#module-compile-cache
+  */
+  if (!process.versions.bun) nodeModule.enableCompileCache?.()
   const { defaultConfig, defaultFileName } = await _loadDefaultConfig()
   const { userConfig, userFileName } = await _loadUserConfig()
 
@@ -144,6 +153,10 @@ async function loadBootstrapConfig(): Promise<ResolvedBootstrapConfig> {
   const clusterEnabled =
     process.env.CLUSTER_ENABLED?.toLowerCase() === 'true' ||
     Boolean(merged.cluster?.enabled)
+
+  if (clusterEnabled && cluster.isPrimary && !process.versions.bun) {
+    nodeModule.flushCompileCache?.()
+  }
 
   const configuredWorkers =
     Number(process.env.CLUSTER_WORKERS) || merged.cluster?.workers || 0

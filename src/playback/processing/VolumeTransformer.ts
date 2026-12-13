@@ -200,31 +200,6 @@ export class VolumeTransformer extends Transform implements IVolumeTransformer {
     return { gainStart, gainEnd }
   }
 
-  private _viewResult: {
-    buffer: Buffer
-    view: Int16Array | null
-    useBufferOps: boolean
-  } = { buffer: null as unknown as Buffer, view: null, useBufferOps: true }
-
-  private _prepareView(
-    buffer: Buffer,
-    sampleCount: number
-  ): { buffer: Buffer; view: Int16Array | null; useBufferOps: boolean } {
-    this._viewResult.buffer = buffer
-    if (buffer.byteOffset % 2 === 0) {
-      this._viewResult.view = new Int16Array(
-        buffer.buffer,
-        buffer.byteOffset,
-        sampleCount
-      )
-      this._viewResult.useBufferOps = false
-    } else {
-      this._viewResult.view = null
-      this._viewResult.useBufferOps = true
-    }
-    return this._viewResult
-  }
-
   private _applyLimiter(value: number): number {
     const abs = Math.abs(value)
     if (abs <= this._thresholdValue || this._limitHeadroom <= 0) return value
@@ -271,7 +246,10 @@ export class VolumeTransformer extends Transform implements IVolumeTransformer {
     const usableSamples = chunk.length >> 1
     if (!usableSamples) return chunk
 
-    const { view, useBufferOps } = this._prepareView(chunk, usableSamples)
+    const view =
+      chunk.byteOffset % 2 === 0
+        ? new Int16Array(chunk.buffer, chunk.byteOffset, usableSamples)
+        : null
 
     if (this.agc && view) {
       this.agc.process(view)
@@ -295,48 +273,30 @@ export class VolumeTransformer extends Transform implements IVolumeTransformer {
             usableSamples
           )
 
-      if (useBufferOps) {
-        for (let i = 0; i < usableSamples; i++) {
-          const rawSample = chunk.readInt16LE(i * 2)
-          const scaled = rawSample * gain
-          const limited = this._applyLimiter(scaled)
-
-          const outputSample = this.lookaheadBuffer[this.lookaheadIndex] ?? 0
-          this.lookaheadBuffer[this.lookaheadIndex] = limited
-          this.lookaheadIndex =
-            (this.lookaheadIndex + 1) % this.lookaheadSamples
-
-          outputView[i] = this._clampToInt16(outputSample)
-          gain += gainStep
-        }
-      } else if (view) {
-        for (let i = 0; i < view.length; i++) {
-          const rawSample = view[i] ?? 0
-          const scaled = rawSample * gain
-          const limited = this._applyLimiter(scaled)
-
-          const outputSample = this.lookaheadBuffer[this.lookaheadIndex] ?? 0
-          this.lookaheadBuffer[this.lookaheadIndex] = limited
-          this.lookaheadIndex =
-            (this.lookaheadIndex + 1) % this.lookaheadSamples
-
-          outputView[i] = this._clampToInt16(outputSample)
-          gain += gainStep
-        }
+      /* INFO: The Int16 delay line already holds integer samples in range. */
+      const delay = this.lookaheadBuffer
+      let index = this.lookaheadIndex
+      for (let i = 0; i < usableSamples; i++) {
+        const rawSample = view ? (view[i] ?? 0) : chunk.readInt16LE(i * 2)
+        const outputSample = delay[index] ?? 0
+        delay[index] = this._applyLimiter(rawSample * gain)
+        if (++index === delay.length) index = 0
+        outputView[i] = outputSample
+        gain += gainStep
       }
-
-      if (this.lookaheadIndex === 0) this.lookaheadFull = true
+      this.lookaheadIndex = index
+      if (index === 0) this.lookaheadFull = true
       return outputBuffer
     }
 
-    if (useBufferOps) {
+    if (!view) {
       for (let i = 0; i < usableSamples; i++) {
         const scaled = chunk.readInt16LE(i * 2) * gain
         const limited = this._applyLimiter(scaled)
         chunk.writeInt16LE(this._clampToInt16(limited), i * 2)
         gain += gainStep
       }
-    } else if (view) {
+    } else {
       for (let i = 0; i < view.length; i++) {
         const scaled = (view[i] ?? 0) * gain
         const limited = this._applyLimiter(scaled)

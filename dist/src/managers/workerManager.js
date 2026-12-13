@@ -409,55 +409,69 @@ export default class WorkerManager {
         }
     }
     _scaleWorkers() {
-        let activeCount = 0;
+        let connected = 0;
+        let totalPressure = 0;
         let totalCost = 0;
-        const metrics = [];
+        const idleCandidates = [];
         for (const worker of this.workers) {
-            if (worker.isConnected()) {
-                activeCount++;
-                const cost = this._calculateWorkerCost(worker.id);
-                totalCost += cost;
-                metrics.push({ worker, cost });
+            if (!worker.isConnected())
+                continue;
+            connected++;
+            const stats = this.workerStats.get(worker.id);
+            const pressure = this._playbackPressure(stats);
+            const cost = this._reportedCost(stats, pressure);
+            totalPressure += pressure;
+            totalCost += cost;
+            if (cost === 0 && !this.workerToGuilds.get(worker.id)?.size) {
+                idleCandidates.push(worker.id);
+            }
+            else {
+                this.idleWorkers.delete(worker.id);
             }
         }
-        const averageCost = activeCount > 0 ? totalCost / activeCount : 0;
+        if (connected === 0)
+            return;
+        /*
+          INFO: A new worker cannot take over existing idle connections. Count
+            them for placement and retirement, but not for proactive scaling.
+        */
         const { idleWorkerTimeoutMs, maxPlayersPerWorker, scaleUpThreshold } = this.scalingConfig;
-        if (averageCost >= maxPlayersPerWorker * scaleUpThreshold &&
-            activeCount < this.maxWorkers) {
-            logger('info', 'Cluster', `Scaling up: Average cost ${averageCost.toFixed(2)} reached threshold ${(maxPlayersPerWorker * scaleUpThreshold).toFixed(2)} (${scaleUpThreshold * 100}%). Forking new worker.`);
+        const threshold = maxPlayersPerWorker * scaleUpThreshold;
+        const averagePressure = totalPressure / connected;
+        if (averagePressure >= threshold && connected < this.maxWorkers) {
+            logger('info', 'Cluster', `Scaling up: average playback pressure ${averagePressure.toFixed(2)} reached ${threshold.toFixed(2)}. Forking new worker.`);
             this.forkWorker();
             return;
         }
-        if (averageCost < 2 && activeCount > this.minWorkers) {
-            const now = Date.now();
-            for (const { worker, cost } of metrics) {
-                if (cost === 0 && activeCount > this.minWorkers) {
-                    const idleTime = this.idleWorkers.get(worker.id);
-                    if (!idleTime) {
-                        this.idleWorkers.set(worker.id, now);
-                    }
-                    else if (now - idleTime > idleWorkerTimeoutMs) {
-                        logger('info', 'Cluster', `Scaling down: Worker ${worker.id} idle for > ${idleWorkerTimeoutMs}ms. Removing worker.`);
-                        this.removeWorker(worker.id);
-                        activeCount--;
-                        break;
-                    }
-                }
-                else if (cost > 0) {
-                    this.idleWorkers.delete(worker.id);
-                }
+        if (connected <= this.minWorkers || totalCost / connected >= 2)
+            return;
+        const now = Date.now();
+        for (const workerId of idleCandidates) {
+            const idleTime = this.idleWorkers.get(workerId);
+            if (idleTime === undefined) {
+                this.idleWorkers.set(workerId, now);
+            }
+            else if (now - idleTime > idleWorkerTimeoutMs) {
+                logger('info', 'Cluster', `Scaling down: Worker ${workerId} idle for > ${idleWorkerTimeoutMs}ms. Removing worker.`);
+                this.removeWorker(workerId);
+                break;
             }
         }
     }
-    _calculateWorkerCost(workerId) {
-        const stats = this.workerStats.get(workerId);
+    _reportedCost(stats, pressure = this._playbackPressure(stats)) {
+        const idle = Math.max(0, (stats?.players ?? 0) - (stats?.playingPlayers ?? 0));
+        return pressure + idle * 0.01;
+    }
+    _calculateWorkerCost(workerId, reportedCost = this._reportedCost(this.workerStats.get(workerId))) {
+        /* INFO: Only placement counts new assignments before the next report. */
+        const assigned = this.workerToGuilds.get(workerId)?.size ?? 0;
+        const reported = this.workerStats.get(workerId)?.players ?? 0;
+        return reportedCost + Math.max(0, assigned - reported);
+    }
+    _playbackPressure(stats) {
         if (!stats)
             return 0;
-        const playingWeight = 1.0;
-        const pausedWeight = 0.01;
-        const playingCount = stats.playingPlayers || 0;
-        const pausedCount = Math.max(0, (stats.players || 0) - playingCount);
-        let cost = playingCount * playingWeight + pausedCount * pausedWeight;
+        let cost = stats.playingPlayers ?? 0;
         if (stats.isHibernating)
             return cost;
         if ((stats.cpu?.nodelinkLoad ?? 0) > this.scalingConfig.cpuPenaltyLimit) {
@@ -1081,11 +1095,12 @@ export default class WorkerManager {
             const players = stats.players ?? 0;
             this.workerLoad.set(workerId, players);
             this.workerStats.set(workerId, stats);
-            if (players === 0 && !this.idleWorkers.has(workerId)) {
-                this.idleWorkers.set(workerId, Date.now());
-            }
-            else if (players > 0) {
+            /* INFO: Zero-player stats may predate an in-flight create command. */
+            if (players > 0 || this.workerToGuilds.get(workerId)?.size) {
                 this.idleWorkers.delete(workerId);
+            }
+            else if (!this.idleWorkers.has(workerId)) {
+                this.idleWorkers.set(workerId, Date.now());
             }
         }
         this.statsUpdateBatch.clear();
@@ -1119,12 +1134,9 @@ export default class WorkerManager {
         let minPlacementCost = Number.POSITIVE_INFINITY;
         for (const worker of this.workers) {
             if (worker.isConnected()) {
-                const cost = this._calculateWorkerCost(worker.id);
+                const cost = this._reportedCost(this.workerStats.get(worker.id));
                 minCost = Math.min(minCost, cost);
-                const reportedPlayers = this.workerStats.get(worker.id)?.players ?? 0;
-                const assignedPlayers = this.workerToGuilds.get(worker.id)?.size ?? 0;
-                /* INFO: Count incoming assignments for placement before worker stats catch up. */
-                const placementCost = cost + Math.max(0, assignedPlayers - reportedPlayers);
+                const placementCost = this._calculateWorkerCost(worker.id, cost);
                 if (placementCost < minPlacementCost) {
                     minPlacementCost = placementCost;
                     bestWorker = worker;
@@ -1205,6 +1217,7 @@ export default class WorkerManager {
         return worker;
     }
     assignGuildToWorker(playerKey, worker) {
+        this.idleWorkers.delete(worker.id);
         this.guildToWorker.set(playerKey, worker.id);
         if (!this.workerToGuilds.has(worker.id)) {
             this.workerToGuilds.set(worker.id, new Set());

@@ -340,7 +340,11 @@ abstract class WebmBaseDemuxer extends Transform {
   private cleanedUp: boolean
 
   constructor(options: TransformOptions = {}) {
-    super({ readableObjectMode: true, ...options })
+    super({
+      readableObjectMode: true,
+      writableHighWaterMark: 16 * 1024,
+      ...options
+    })
     this.on('error', (err: Error & { code?: string | number }) => {
       const errorCode = String(err.code ?? '')
       const expectedCancellation =

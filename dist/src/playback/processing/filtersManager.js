@@ -70,6 +70,7 @@ export class FiltersManager extends Transform {
      */
     filterInstances;
     processingMode;
+    consumedBytes = 0;
     completedInitialUpdate = false;
     /**
      * When true, _transform passes chunks through without processing.
@@ -289,7 +290,12 @@ export class FiltersManager extends Transform {
         }
         this.activeFilters = [];
     }
+    /** @internal Number of input PCM bytes before rate-changing filters. */
+    get inputBytes() {
+        return this.consumedBytes;
+    }
     _transform(chunk, _encoding, callback) {
+        this.consumedBytes += chunk.length;
         if (this.bypass) {
             this.push(chunk);
             callback();

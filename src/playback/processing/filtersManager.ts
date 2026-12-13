@@ -87,6 +87,7 @@ export class FiltersManager extends Transform implements IFiltersManager {
    */
   private filterInstances: Record<string, FilterInstance>
   private readonly processingMode: AudioProcessingMode
+  private consumedBytes = 0
   private completedInitialUpdate = false
 
   /**
@@ -339,11 +340,17 @@ export class FiltersManager extends Transform implements IFiltersManager {
     this.activeFilters = []
   }
 
+  /** @internal Number of input PCM bytes before rate-changing filters. */
+  get inputBytes(): number {
+    return this.consumedBytes
+  }
+
   override _transform(
     chunk: Buffer,
     _encoding: BufferEncoding,
     callback: TransformCallback
   ): void {
+    this.consumedBytes += chunk.length
     if (this.bypass) {
       this.push(chunk)
       callback()

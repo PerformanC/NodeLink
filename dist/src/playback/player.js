@@ -1057,7 +1057,7 @@ export class Player {
         let streamForResource = fetchedStream;
         if (fetchedStream.on) {
             const eventStream = fetchedStream;
-            const profilerTap = new PassThrough();
+            const profilerTap = new PassThrough({ highWaterMark: 16 * 1024 });
             const profilerHandler = (chunk) => {
                 const size = typeof chunk === 'string'
                     ? Buffer.byteLength(chunk)

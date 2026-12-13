@@ -528,28 +528,6 @@ const _createSeekableProxyRequest = (proxy) => {
     };
 };
 /**
- * Immutable counter of processed frames.
- * Ensures the song position in Lavalink doesn't break when using Nightcore/Vaporwave.
- */
-class PCMFrameCounter extends Transform {
-    totalFrames = 0;
-    sampleRate;
-    bytesPerFrame;
-    constructor(sampleRate = 48000, channels = 2, sampleFormat = 's16le') {
-        super();
-        this.sampleRate = sampleRate;
-        this.bytesPerFrame = channels * (sampleFormat === 'f32le' ? 4 : 2);
-    }
-    _transform(chunk, _encoding, callback) {
-        this.totalFrames += chunk.length / this.bytesPerFrame;
-        this.push(chunk);
-        callback();
-    }
-    getConsumedMs() {
-        return (this.totalFrames / this.sampleRate) * 1000;
-    }
-}
-/**
  * Emits 'error' on a pipeline stream only when it can be received.
  * Emitting with zero 'error' listeners throws, which escapes as an uncaught
  * exception and kills the worker, so teardown races must never emit blindly.
@@ -1963,7 +1941,7 @@ class WebmOpusSeekTrimTransform extends Transform {
 }
 class StreamAudioResource extends BaseAudioResource {
     nodelink;
-    frameCounter = null;
+    pcmBytesPerMs = 0;
     opusPassthrough = null;
     protectedLimiterOutput = null;
     webmSeekTimeMs;
@@ -2181,9 +2159,13 @@ class StreamAudioResource extends BaseAudioResource {
         return output;
     }
     _createOutputPipeline(pcmStream, ownsPcmBuffers, nodelink, initialFilters, volume, audioMixer = null, enableAGC = true, enableCrossfade = false, processingMode = 'legacy', preparedProtectedInterceptors = []) {
-        const frameCounter = new PCMFrameCounter(AUDIO_CONFIG.sampleRate, AUDIO_CONFIG.channels, processingMode === 'protected' ? 'f32le' : 's16le');
-        this.frameCounter = frameCounter; // Saves the reference to get the time later
-        const filters = new FiltersManager(nodelink, initialFilters, {}, processingMode);
+        const sampleBytes = processingMode === 'protected'
+            ? Float32Array.BYTES_PER_ELEMENT
+            : Int16Array.BYTES_PER_ELEMENT;
+        const interleavedBytes = AUDIO_CONFIG.channels * sampleBytes;
+        this.pcmBytesPerMs = (AUDIO_CONFIG.sampleRate * interleavedBytes) / 1000;
+        /* INFO: Use two 20 ms PCM frames for backpressure in both s16le and f32le. */
+        const filters = new FiltersManager(nodelink, initialFilters, { highWaterMark: AUDIO_CONFIG.frameSize * interleavedBytes * 2 }, processingMode);
         const volumeTransformer = new VolumeTransformer({
             type: 's16le',
             volume,
@@ -2240,8 +2222,6 @@ class StreamAudioResource extends BaseAudioResource {
             streams.push(crossfadeController);
             this.pipes?.push(crossfadeController);
         }
-        streams.push(frameCounter);
-        this.pipes?.push(frameCounter);
         if (silenceDetector) {
             streams.push(silenceDetector);
             this.pipes?.push(silenceDetector);
@@ -2293,9 +2273,12 @@ class StreamAudioResource extends BaseAudioResource {
         this._assignStream(opusEncoder);
     }
     getConsumedMs() {
-        return (this.opusPassthrough?.getConsumedMs() ??
-            this.frameCounter?.getConsumedMs() ??
-            0);
+        if (this.opusPassthrough)
+            return this.opusPassthrough.getConsumedMs();
+        if (!this.pcmBytesPerMs)
+            return 0;
+        const filters = this.pipes?.find((p) => p instanceof FiltersManager);
+        return filters ? filters.inputBytes / this.pcmBytesPerMs : 0;
     }
     getAudioProcessingTelemetry() {
         return this.protectedLimiterOutput?.snapshot() ?? null;
