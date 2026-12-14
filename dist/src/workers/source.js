@@ -1042,6 +1042,7 @@ async function executeTask(taskData, signal) {
                 const tokenBuf = Buffer.from(securityTokenBytes);
                 securityTokenBytes.fill(0);
                 let producedStream;
+                let metadataSource;
                 let producedType;
                 let title;
                 try {
@@ -1067,6 +1068,8 @@ async function executeTask(taskData, signal) {
                             throw new Error(errMsg);
                         }
                         producedStream = fetched.stream;
+                        if (track.sourceName === 'http')
+                            metadataSource = fetched.stream;
                         producedType = fetched.type || 'audio/mpeg';
                         if (outputMode === 'pcm') {
                             const { createDecodedPCMStream } = await import('../playback/processing/streamProcessor.js');
@@ -1089,6 +1092,7 @@ async function executeTask(taskData, signal) {
                         streamIdBytes: idBuf,
                         securityTokenBytes: tokenBuf,
                         sourceStream: producedStream,
+                        metadataSource,
                         maxRecordPayloadBytes,
                         artificialDelayMs
                     });

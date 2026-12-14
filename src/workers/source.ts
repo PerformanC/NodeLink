@@ -1482,6 +1482,7 @@ async function executeTask(
         securityTokenBytes.fill(0)
 
         let producedStream: PCMStream | undefined
+        let metadataSource: PCMStream | undefined
         let producedType: string
         let title: string | undefined
         try {
@@ -1516,6 +1517,7 @@ async function executeTask(
             }
 
             producedStream = fetched.stream
+            if (track.sourceName === 'http') metadataSource = fetched.stream
             producedType = fetched.type || 'audio/mpeg'
             if (outputMode === 'pcm') {
               const { createDecodedPCMStream } = await import(
@@ -1552,6 +1554,7 @@ async function executeTask(
             streamIdBytes: idBuf,
             securityTokenBytes: tokenBuf,
             sourceStream: producedStream,
+            metadataSource,
             maxRecordPayloadBytes,
             artificialDelayMs
           })

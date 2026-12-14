@@ -2908,10 +2908,19 @@ async function checkDependencyUpdates(
       )
 
       const { spawn } = await import('node:child_process')
-      const child = spawn(process.argv[0] as string, process.argv.slice(1), {
-        stdio: 'inherit',
-        env: process.env
-      } as import('node:child_process').SpawnOptions)
+      const runtimeFlags = process.execArgv.filter(
+        (arg) =>
+          arg.startsWith('--dns-result-order=') ||
+          arg === '--experimental-strip-types'
+      )
+      const child = spawn(
+        process.execPath,
+        [...runtimeFlags, ...process.argv.slice(1)],
+        {
+          stdio: 'inherit',
+          env: process.env
+        } as import('node:child_process').SpawnOptions
+      )
 
       child.on('exit', (code: number | null) => {
         process.exit(code ?? 0)
@@ -3520,7 +3529,7 @@ async function fetchSponsorBlockSegments(
   apiBase = 'https://sponsor.ajay.app',
   proxy?: HttpProxyConfig
 ): Promise<SponsorBlockSegment[]> {
-  const hash = crypto.createHash('sha256').update(videoId).digest('hex')
+  const hash = crypto.hash('sha256', videoId, 'hex')
   const prefix = hash.substring(0, 4)
 
   const params = new URLSearchParams()

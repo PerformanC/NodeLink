@@ -6,6 +6,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { Readable } from 'node:stream';
 import { logger } from '../utils.js';
+import { decodeIcyMetadata, latestIcyMetadata, publishIcyMetadata } from './icyMetadata.js';
 export const STREAM_TRANSPORT_MAGIC_U32 = 0x4e4c5354; // "NLST"
 export const STREAM_TRANSPORT_VERSION = 0x01;
 export const STREAM_HANDSHAKE_SIZE = 56;
@@ -20,7 +21,8 @@ export const StreamRecordType = {
     DATA: 0x10,
     END: 0x11,
     ERROR: 0x12,
-    CANCEL: 0x13
+    CANCEL: 0x13,
+    ICY_METADATA: 0x14
 };
 export const StreamErrorCode = {
     UNKNOWN: 0x0001,
@@ -166,6 +168,7 @@ export class StreamTransportParser {
                 if (recordType !== StreamRecordType.DATA &&
                     recordType !== StreamRecordType.END &&
                     recordType !== StreamRecordType.ERROR &&
+                    recordType !== StreamRecordType.ICY_METADATA &&
                     recordType !== StreamRecordType.CANCEL) {
                     this._fail(new StreamProtocolError(`Unknown record type: ${recordType}`));
                     return;
@@ -1060,6 +1063,13 @@ export class StreamTransportServer {
                 if (record.type === StreamRecordType.DATA) {
                     reserve.enqueueChunk(record.payload);
                 }
+                else if (record.type === StreamRecordType.ICY_METADATA) {
+                    const event = decodeIcyMetadata(record.payload);
+                    if (event)
+                        publishIcyMetadata(reserve, event);
+                    else
+                        socket.destroy(new Error('Invalid ICY metadata record'));
+                }
                 else if (record.type === StreamRecordType.END) {
                     terminalHandled = true;
                     this._saveMetricsSnapshot(registration.streamIdHex, reserve);
@@ -1169,6 +1179,7 @@ export class StreamTransportClient {
     streamIdBytes;
     securityTokenBytes;
     sourceStream;
+    metadataSource;
     maxRecordPayloadBytes;
     artificialDelayMs;
     onCancel;
@@ -1191,6 +1202,7 @@ export class StreamTransportClient {
         this.streamIdHex = this.streamIdBytes.toString('hex');
         this.securityTokenBytes = Buffer.from(options.securityTokenBytes);
         this.sourceStream = options.sourceStream;
+        this.metadataSource = options.metadataSource;
         this.maxRecordPayloadBytes =
             options.maxRecordPayloadBytes ?? DEFAULT_MAX_RECORD_PAYLOAD_BYTES;
         this.artificialDelayMs = Math.max(0, options.artificialDelayMs ?? 0);
@@ -1237,6 +1249,9 @@ export class StreamTransportClient {
                     : Buffer.from(rawChunk);
                 if (chunk.length === 0)
                     continue;
+                const metadata = this._takeMetadata();
+                if (metadata)
+                    await this._writeFrame(socket, metadata);
                 this.bytesProduced += chunk.length;
                 if (this.artificialDelayMs > 0) {
                     await new Promise((r) => setTimeout(r, this.artificialDelayMs));
@@ -1268,6 +1283,9 @@ export class StreamTransportClient {
                 throw new Error(this.remoteErrorMessage);
             }
             if (!this.cancelled && !socket.destroyed && socket.writable) {
+                const metadata = this._takeMetadata();
+                if (metadata)
+                    await this._writeFrame(socket, metadata);
                 await this._writeFrame(socket, encodeRecord(StreamRecordType.END));
                 this.completedNormally = true;
                 await this._gracefulEnd(socket);
@@ -1353,6 +1371,19 @@ export class StreamTransportClient {
                 this.sourceStream.destroy();
             }
         });
+    }
+    /* INFO: Coalesce station updates under backpressure on the ordered audio socket. */
+    _takeMetadata() {
+        if (!this.metadataSource)
+            return;
+        const current = latestIcyMetadata.get(this.metadataSource);
+        if (!current)
+            return;
+        latestIcyMetadata.delete(this.metadataSource);
+        const payload = Buffer.from(JSON.stringify(current));
+        if (payload.length <= this.maxRecordPayloadBytes) {
+            return encodeRecord(StreamRecordType.ICY_METADATA, payload);
+        }
     }
     _writeFrame(socket, frame) {
         if (this.cancelled || socket.destroyed || !socket.writable) {

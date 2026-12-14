@@ -362,11 +362,8 @@ export default class LocalSource implements SourceInstance {
    */
   private detectLocalAudioType(filePath: string, extension = ''): string {
     try {
-      if (!fs.existsSync(filePath)) {
-        return this.mapExtensionToType(extension)
-      }
-      const stat = fs.statSync(filePath)
-      if (!stat.isFile()) {
+      const stat = fs.statSync(filePath, { throwIfNoEntry: false })
+      if (!stat?.isFile()) {
         return this.mapExtensionToType(extension)
       }
       const header = this.readMagicBytes(filePath)

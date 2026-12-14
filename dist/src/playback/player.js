@@ -5,6 +5,7 @@ import { EndReasons, GatewayEvents } from '../constants.js';
 import { activeLyricsIndices, buildPlaybackLyrics, hasCompleteLyricsTiming, nextLyricsExpiry } from '../modules/playbackLyrics.js';
 import { YOUTUBE_WEBM_ITAGS } from '../sources/youtube/common.js';
 import { logger } from '../utils.js';
+import { latestIcyMetadata } from './icyMetadata.js';
 import { AutoMixRegistry } from './processing/AutoMixRegistry.js';
 import { resolveAudioProcessingMode } from './processing/audioContract.js';
 import { DuckingController } from './processing/DuckingController.js';
@@ -1043,6 +1044,9 @@ export class Player {
         }
         logger('debug', 'Player', `Successfully fetched stream resource for guild ${this.guildId}`);
         const fetchedStream = fetched.stream;
+        if (fetchedStream.errored) {
+            return { exception: { message: fetchedStream.errored.message } };
+        }
         const totalBytesRaw = resolvedUrlData.additionalData?.contentLength ?? null;
         const totalBytesNum = Number(totalBytesRaw);
         if (!isAuxiliaryResource) {
@@ -1067,6 +1071,8 @@ export class Player {
                 this.profilerStreamStats.lastChunkAt = Date.now();
             };
             profilerTap.on('data', profilerHandler);
+            const forwardSourceError = (error) => profilerTap.destroy(error);
+            fetchedStream.on('error', forwardSourceError);
             streamForResource = fetchedStream.pipe(profilerTap);
             profilerTap._sourceStream =
                 fetchedStream;
@@ -1088,6 +1094,8 @@ export class Player {
                 });
             };
             const icyHandler = (data) => {
+                if (isAuxiliaryResource || this.track?.info !== info || signal?.aborted)
+                    return;
                 this.emitEvent(GatewayEvents.STREAM_METADATA, {
                     track: this.holoTrack || this.track,
                     stream: data
@@ -1095,6 +1103,9 @@ export class Player {
             };
             eventStream.on?.('eternalboxJump', eternalboxHandler);
             eventStream.on?.('icyMetadata', icyHandler);
+            const currentMetadata = latestIcyMetadata.get(fetchedStream);
+            if (currentMetadata)
+                icyHandler(currentMetadata);
             let listenersCleaned = false;
             const cleanupListeners = () => {
                 if (listenersCleaned)
@@ -1102,6 +1113,7 @@ export class Player {
                 listenersCleaned = true;
                 eventStream.off?.('eternalboxJump', eternalboxHandler);
                 eventStream.off?.('icyMetadata', icyHandler);
+                fetchedStream.off('error', forwardSourceError);
                 profilerTap.off('data', profilerHandler);
                 streamForResource.off('close', cleanupListeners);
                 streamForResource.off('error', cleanupListeners);

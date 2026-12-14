@@ -1,5 +1,6 @@
 import type { Readable } from 'node:stream'
-import { PassThrough, Transform } from 'node:stream'
+import { PassThrough, pipeline, Transform } from 'node:stream'
+import { publishIcyMetadata } from '../playback/icyMetadata.ts'
 import type {
   HttpResolvedTrackData,
   IcyMetadataEventPayload,
@@ -578,7 +579,6 @@ export default class HttpSource implements SourceInstance {
         throw new Error('No stream returned from HTTP source')
       }
 
-      let outputStream: Readable = httpStream as Readable
       const metaInt = Number.parseInt(
         headerToString(headers['icy-metaint']),
         10
@@ -591,17 +591,22 @@ export default class HttpSource implements SourceInstance {
           url: headerToString(headers['icy-url']) || null,
           bitrate: headerToString(headers['icy-br']) || null
         }
-        const metadataStream = new IcyMetadataTransform(metaInt, (metadata) => {
-          outputStream.emit('icyMetadata', {
+        const finalStream = new IcyMetadataTransform(metaInt, (metadata) => {
+          publishIcyMetadata(finalStream, {
             metadata,
             icy: icyHeaders,
             receivedAt: Date.now()
           } satisfies IcyMetadataEventPayload)
         })
-        ;(httpStream as Readable).pipe(metadataStream)
-        outputStream = metadataStream
-
-        const finalStream = outputStream.pipe(new PassThrough())
+        /* INFO: Return the parser itself so the consumer owns cancellation and metadata. */
+        pipeline(httpStream as Readable, finalStream, (err) => {
+          if (!err || (finalStream.destroyed && !finalStream.errored)) return
+          logger(
+            'error',
+            'HTTP Source',
+            `[${streamContext}] stream error: ${err.message}`
+          )
+        })
 
         finalStream.on('end', () => {
           logger(
@@ -610,14 +615,6 @@ export default class HttpSource implements SourceInstance {
             `[${streamContext}] stream ended url=${url}, emitting finishBuffering`
           )
           finalStream.emit('finishBuffering')
-        })
-
-        finalStream.on('error', (err: Error) => {
-          logger(
-            'error',
-            'HTTP Source',
-            `[${streamContext}] stream error: ${err.message}`
-          )
         })
 
         return { stream: finalStream, type: resolvedType }

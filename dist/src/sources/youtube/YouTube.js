@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { hash, randomUUID } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
 import { IncomingMessage } from 'node:http';
 import { PassThrough, Readable } from 'node:stream';
@@ -133,7 +133,7 @@ class YouTubeProxyManager {
     }
 }
 const playbackEvents = channel('nodelink.youtube.playback_url');
-const urlFingerprint = (url) => createHash('sha256').update(url).digest('hex');
+const urlFingerprint = (url) => hash('sha256', url, 'hex');
 const PLAYBACK_TTL = 120_000;
 const PLAYBACK_LEASE = 60_000;
 function changePlaybackRow(cache, key, change) {

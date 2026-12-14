@@ -84,13 +84,8 @@ const buildSearchCandidates = (trackInfo) => {
             pushCandidate(leftClean, cleanedAuthor);
     }
     if (rawAuthorLower && rawTitleLower.includes(rawAuthorLower)) {
-        let stripped = '';
-        try {
-            stripped = cleanText(rawTitle.replace(new RegExp(rawAuthor, 'ig'), ''));
-        }
-        catch {
-            stripped = cleanText(rawTitle);
-        }
+        const literalAuthor = rawAuthor.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const stripped = cleanText(rawTitle.replace(new RegExp(literalAuthor, 'ig'), ''));
         if (stripped) {
             pushCandidate(stripped, cleanedAuthor);
             candidates.add(stripped);

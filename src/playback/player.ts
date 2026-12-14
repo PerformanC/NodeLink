@@ -47,6 +47,7 @@ import type {
 } from '../typings/playback/player.types.ts'
 import type { TrackUrlResult } from '../typings/sources/source.types.ts'
 import { logger } from '../utils.ts'
+import { latestIcyMetadata } from './icyMetadata.ts'
 import {
   type AnalysisJobPriority,
   AutoMixRegistry
@@ -1509,6 +1510,9 @@ export class Player {
       `Successfully fetched stream resource for guild ${this.guildId}`
     )
     const fetchedStream = fetched.stream as NonNullable<typeof fetched.stream>
+    if (fetchedStream.errored) {
+      return { exception: { message: fetchedStream.errored.message } }
+    }
     const totalBytesRaw =
       (
         resolvedUrlData.additionalData as
@@ -1541,6 +1545,8 @@ export class Player {
         this.profilerStreamStats.lastChunkAt = Date.now()
       }
       profilerTap.on('data', profilerHandler)
+      const forwardSourceError = (error: Error) => profilerTap.destroy(error)
+      fetchedStream.on('error', forwardSourceError)
       streamForResource = (fetchedStream as Readable).pipe(profilerTap)
       ;(profilerTap as unknown as Record<string, unknown>)._sourceStream =
         fetchedStream
@@ -1571,6 +1577,8 @@ export class Player {
         })
       }
       const icyHandler = (data: unknown) => {
+        if (isAuxiliaryResource || this.track?.info !== info || signal?.aborted)
+          return
         this.emitEvent(GatewayEvents.STREAM_METADATA, {
           track: this.holoTrack || this.track,
           stream: data
@@ -1578,6 +1586,8 @@ export class Player {
       }
       eventStream.on?.('eternalboxJump', eternalboxHandler)
       eventStream.on?.('icyMetadata', icyHandler)
+      const currentMetadata = latestIcyMetadata.get(fetchedStream)
+      if (currentMetadata) icyHandler(currentMetadata)
 
       let listenersCleaned = false
       const cleanupListeners = () => {
@@ -1585,6 +1595,7 @@ export class Player {
         listenersCleaned = true
         eventStream.off?.('eternalboxJump', eternalboxHandler)
         eventStream.off?.('icyMetadata', icyHandler)
+        fetchedStream.off('error', forwardSourceError)
         profilerTap.off('data', profilerHandler)
         streamForResource.off('close', cleanupListeners)
         streamForResource.off('error', cleanupListeners)

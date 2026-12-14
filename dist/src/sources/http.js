@@ -1,4 +1,5 @@
-import { PassThrough, Transform } from 'node:stream';
+import { PassThrough, pipeline, Transform } from 'node:stream';
+import { publishIcyMetadata } from '../playback/icyMetadata.js';
 import { encodeTrack, getVersion, http1makeRequest, logger } from '../utils.js';
 /**
  * Default user agent for HTTP source requests.
@@ -462,7 +463,6 @@ export default class HttpSource {
             if (!httpStream) {
                 throw new Error('No stream returned from HTTP source');
             }
-            let outputStream = httpStream;
             const metaInt = Number.parseInt(headerToString(headers['icy-metaint']), 10);
             if (Number.isFinite(metaInt) && metaInt > 0) {
                 const icyHeaders = {
@@ -472,22 +472,22 @@ export default class HttpSource {
                     url: headerToString(headers['icy-url']) || null,
                     bitrate: headerToString(headers['icy-br']) || null
                 };
-                const metadataStream = new IcyMetadataTransform(metaInt, (metadata) => {
-                    outputStream.emit('icyMetadata', {
+                const finalStream = new IcyMetadataTransform(metaInt, (metadata) => {
+                    publishIcyMetadata(finalStream, {
                         metadata,
                         icy: icyHeaders,
                         receivedAt: Date.now()
                     });
                 });
-                httpStream.pipe(metadataStream);
-                outputStream = metadataStream;
-                const finalStream = outputStream.pipe(new PassThrough());
+                /* INFO: Return the parser itself so the consumer owns cancellation and metadata. */
+                pipeline(httpStream, finalStream, (err) => {
+                    if (!err || (finalStream.destroyed && !finalStream.errored))
+                        return;
+                    logger('error', 'HTTP Source', `[${streamContext}] stream error: ${err.message}`);
+                });
                 finalStream.on('end', () => {
                     logger('debug', 'HTTP Source', `[${streamContext}] stream ended url=${url}, emitting finishBuffering`);
                     finalStream.emit('finishBuffering');
-                });
-                finalStream.on('error', (err) => {
-                    logger('error', 'HTTP Source', `[${streamContext}] stream error: ${err.message}`);
                 });
                 return { stream: finalStream, type: resolvedType };
             }

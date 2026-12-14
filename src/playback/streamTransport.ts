@@ -6,6 +6,11 @@ import path from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { Readable } from 'node:stream'
 import { logger } from '../utils.ts'
+import {
+  decodeIcyMetadata,
+  latestIcyMetadata,
+  publishIcyMetadata
+} from './icyMetadata.ts'
 
 export const STREAM_TRANSPORT_MAGIC_U32 = 0x4e4c5354 // "NLST"
 export const STREAM_TRANSPORT_VERSION = 0x01
@@ -23,7 +28,8 @@ export const StreamRecordType = {
   DATA: 0x10,
   END: 0x11,
   ERROR: 0x12,
-  CANCEL: 0x13
+  CANCEL: 0x13,
+  ICY_METADATA: 0x14
 } as const
 
 export type StreamRecordTypeValue =
@@ -237,6 +243,7 @@ export class StreamTransportParser {
           recordType !== StreamRecordType.DATA &&
           recordType !== StreamRecordType.END &&
           recordType !== StreamRecordType.ERROR &&
+          recordType !== StreamRecordType.ICY_METADATA &&
           recordType !== StreamRecordType.CANCEL
         ) {
           this._fail(
@@ -1384,6 +1391,10 @@ export class StreamTransportServer {
           }
           if (record.type === StreamRecordType.DATA) {
             reserve.enqueueChunk(record.payload)
+          } else if (record.type === StreamRecordType.ICY_METADATA) {
+            const event = decodeIcyMetadata(record.payload)
+            if (event) publishIcyMetadata(reserve, event)
+            else socket.destroy(new Error('Invalid ICY metadata record'))
           } else if (record.type === StreamRecordType.END) {
             terminalHandled = true
             this._saveMetricsSnapshot(registration.streamIdHex, reserve)
@@ -1525,6 +1536,7 @@ export interface StreamTransportClientOptions {
   streamIdBytes: Buffer
   securityTokenBytes: Buffer
   sourceStream: Readable
+  metadataSource?: Readable
   maxRecordPayloadBytes?: number
   artificialDelayMs?: number
   onCancel?: () => void
@@ -1549,6 +1561,7 @@ export class StreamTransportClient {
   private readonly streamIdBytes: Buffer
   private readonly securityTokenBytes: Buffer
   private readonly sourceStream: Readable
+  private readonly metadataSource?: Readable
   private readonly maxRecordPayloadBytes: number
   private readonly artificialDelayMs: number
   private readonly onCancel?: () => void
@@ -1576,6 +1589,7 @@ export class StreamTransportClient {
     this.streamIdHex = this.streamIdBytes.toString('hex')
     this.securityTokenBytes = Buffer.from(options.securityTokenBytes)
     this.sourceStream = options.sourceStream
+    this.metadataSource = options.metadataSource
     this.maxRecordPayloadBytes =
       options.maxRecordPayloadBytes ?? DEFAULT_MAX_RECORD_PAYLOAD_BYTES
     this.artificialDelayMs = Math.max(0, options.artificialDelayMs ?? 0)
@@ -1628,6 +1642,8 @@ export class StreamTransportClient {
           : Buffer.from(rawChunk as Uint8Array)
         if (chunk.length === 0) continue
 
+        const metadata = this._takeMetadata()
+        if (metadata) await this._writeFrame(socket, metadata)
         this.bytesProduced += chunk.length
 
         if (this.artificialDelayMs > 0) {
@@ -1668,6 +1684,8 @@ export class StreamTransportClient {
       }
 
       if (!this.cancelled && !socket.destroyed && socket.writable) {
+        const metadata = this._takeMetadata()
+        if (metadata) await this._writeFrame(socket, metadata)
         await this._writeFrame(socket, encodeRecord(StreamRecordType.END))
         this.completedNormally = true
         await this._gracefulEnd(socket)
@@ -1749,6 +1767,18 @@ export class StreamTransportClient {
         this.sourceStream.destroy()
       }
     })
+  }
+
+  /* INFO: Coalesce station updates under backpressure on the ordered audio socket. */
+  private _takeMetadata(): Buffer | undefined {
+    if (!this.metadataSource) return
+    const current = latestIcyMetadata.get(this.metadataSource)
+    if (!current) return
+    latestIcyMetadata.delete(this.metadataSource)
+    const payload = Buffer.from(JSON.stringify(current))
+    if (payload.length <= this.maxRecordPayloadBytes) {
+      return encodeRecord(StreamRecordType.ICY_METADATA, payload)
+    }
   }
 
   private _writeFrame(socket: net.Socket, frame: Buffer): Promise<void> {

@@ -2350,7 +2350,9 @@ async function checkDependencyUpdates(credentialManager) {
             }
             logger('info', 'Server', 'Dependencies updated successfully. Restarting process to apply changes...');
             const { spawn } = await import('node:child_process');
-            const child = spawn(process.argv[0], process.argv.slice(1), {
+            const runtimeFlags = process.execArgv.filter((arg) => arg.startsWith('--dns-result-order=') ||
+                arg === '--experimental-strip-types');
+            const child = spawn(process.execPath, [...runtimeFlags, ...process.argv.slice(1)], {
                 stdio: 'inherit',
                 env: process.env
             });
@@ -2847,7 +2849,7 @@ function cleanupLogger() {
  * @public
  */
 async function fetchSponsorBlockSegments(videoId, categories, actionTypes, apiBase = 'https://sponsor.ajay.app', proxy) {
-    const hash = crypto.createHash('sha256').update(videoId).digest('hex');
+    const hash = crypto.hash('sha256', videoId, 'hex');
     const prefix = hash.substring(0, 4);
     const params = new URLSearchParams();
     for (const cat of categories)
