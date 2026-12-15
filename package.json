@@ -1,6 +1,6 @@
 {
   "name": "nodelink",
-  "version": "3.10.0-dev.2026-11-30.8",
+  "version": "3.10.0",
   "scripts": {
     "build": "tsc --incremental false",
     "start": "node --dns-result-order=ipv4first --experimental-strip-types src/index.ts",
