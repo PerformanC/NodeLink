@@ -1,3 +1,4 @@
+import type SourceWorkerManager from '../managers/sourceWorkerManager.ts'
 import type {
   ApiNodelinkServer,
   ApiRequest,
@@ -99,11 +100,12 @@ interface TrackStreamRuntime extends ApiNodelinkServer {
    * Optional playback worker manager used in cluster mode.
    */
   workerManager: TrackStreamWorkerManager | null
+  sourceWorkerManager?: Pick<SourceWorkerManager, 'execute'> | null
 
   /**
    * Local source manager used in single-process mode.
    */
-  sources: TrackStreamSourceManager
+  sources: TrackStreamSourceManager | null
 }
 
 /**
@@ -243,8 +245,15 @@ async function handler(
         decodedTrackInfo: decodedTrack.info,
         itag
       })
-    } else {
+    } else if (runtime.sourceWorkerManager) {
+      urlResult = await runtime.sourceWorkerManager.execute<TrackUrlResponse>(
+        'getTrackUrl',
+        { track: decodedTrack.info, itag }
+      )
+    } else if (runtime.sources) {
       urlResult = await runtime.sources.getTrackUrl(decodedTrack.info, itag)
+    } else {
+      throw new Error('No source manager is available for track resolution.')
     }
 
     if (urlResult.exception) {

@@ -44,7 +44,7 @@ export class FlvDemuxer extends Transform {
             const suffix = code ? ` (${code})` : '';
             logger('error', 'FlvDemuxer', `Stream error: ${err.message}${suffix}`);
         });
-        this.ringBuffer = new RingBuffer(BUFFER_SIZE);
+        this.ringBuffer = new RingBuffer(BUFFER_SIZE, 64 * 1024);
         this.state = STATE_HEADER;
         this.expectedSize = FLV_HEADER_SIZE;
         this.currentTag = null;

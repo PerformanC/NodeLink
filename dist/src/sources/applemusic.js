@@ -7,6 +7,72 @@ import { encodeTrack, getBestMatch, http1makeRequest } from '../utils.js';
  */
 export default class AppleMusicSource {
     /**
+     * Declarative test suite for validating Apple Music source behavior.
+     * @public
+     */
+    static _TESTS = [
+        {
+            id: 'applemusic.track.resolve',
+            name: 'Apple Music Track URL resolution',
+            input: {
+                type: 'resolve',
+                value: 'https://music.apple.com/us/album/get-lucky/617154241?i=617154366'
+            },
+            expect: {
+                result: { type: 'track' },
+                metadata: {
+                    title: { op: 'matches', value: 'Get Lucky' },
+                    author: { op: 'matches', value: 'Daft Punk' },
+                    sourceName: { op: 'equals', value: 'applemusic' }
+                }
+            }
+        },
+        {
+            id: 'applemusic.album.resolve',
+            name: 'Apple Music Album URL resolution',
+            input: {
+                type: 'resolve',
+                value: 'https://music.apple.com/us/album/random-access-memories/617154241'
+            },
+            expect: {
+                result: { type: 'playlist' },
+                collection: { minItems: 10 },
+                metadata: {
+                    author: { op: 'matches', value: 'Daft Punk' }
+                }
+            }
+        },
+        {
+            id: 'applemusic.playlist.resolve',
+            name: 'Apple Music Playlist URL resolution',
+            input: {
+                type: 'resolve',
+                value: 'https://music.apple.com/us/playlist/todays-hits/pl.f4d106fed2bd41149aaacabb233eb5eb'
+            },
+            expect: {
+                result: { type: 'playlist' },
+                collection: { minItems: 20 }
+            }
+        },
+        {
+            id: 'applemusic.search.amsearch',
+            name: 'Apple Music Search query (amsearch:)',
+            input: {
+                type: 'search',
+                value: 'Daft Punk Get Lucky',
+                searchType: 'amsearch'
+            },
+            expect: {
+                result: { type: 'search' },
+                collection: { minItems: 1 },
+                metadata: {
+                    title: { op: 'matches', value: 'Get Lucky' },
+                    sourceName: { op: 'equals', value: 'applemusic' }
+                }
+            }
+        }
+    ];
+    /**
      * The global worker NodeLink instance.
      * @internal
      */
@@ -26,7 +92,7 @@ export default class AppleMusicSource {
      * @public
      */
     patterns = [
-        /https?:\/\/(?:www\.)?music\.apple\.com\/([a-z]{2})?\/?(album|playlist|artist|song)\/[^/]+\/([a-zA-Z0-9\-.]+)(?:\?i=(\d+))?/
+        /^https?:\/\/(?:www\.)?music\.apple\.com\/([a-z]{2})?\/?(album|playlist|artist|song)\/[^/]+\/([a-zA-Z0-9\-.]+)(?:\?i=(\d+))?/
     ];
     /**
      * Matching priority for this source.
@@ -69,10 +135,11 @@ export default class AppleMusicSource {
      */
     tokenInitialized = false;
     /**
-     * Flag indicating if a setup operation is currently in progress.
+     * Shared setup or token renewal currently in progress.
      * @internal
      */
-    settingUp = false;
+    setupPromise;
+    rejectedToken;
     /**
      * Constructs a new AppleMusicSource.
      * @param nodelink - The worker NodeLink context.
@@ -85,7 +152,9 @@ export default class AppleMusicSource {
             albumLoadLimit: 0,
             allowExplicit: true
         });
+        this.streamCapabilities = { isMirror: true };
     }
+    streamCapabilities;
     /**
      * Initializes the source by obtaining a valid Media API token.
      * Attempts to read from CredentialManager, then config, and finally scrapes the web interface.
@@ -93,48 +162,47 @@ export default class AppleMusicSource {
      * @public
      */
     async setup() {
-        if (this.settingUp)
+        this.setupPromise ??= this.initializeToken().finally(() => {
+            this.setupPromise = undefined;
+        });
+        return this.setupPromise;
+    }
+    async initializeToken() {
+        this.country = this.config.market || 'US';
+        this.playlistPageLimit = this.config.playlistLoadLimit ?? 0;
+        this.albumPageLimit = this.config.albumLoadLimit ?? 0;
+        this.allowExplicit = this.config.allowExplicit ?? true;
+        if (this.tokenInitialized && this.isTokenValid())
             return true;
-        this.settingUp = true;
-        try {
-            this.country = this.config.market || 'US';
-            this.playlistPageLimit = this.config.playlistLoadLimit ?? 0;
-            this.albumPageLimit = this.config.albumLoadLimit ?? 0;
-            this.allowExplicit = this.config.allowExplicit ?? true;
-            if (this.tokenInitialized && this.isTokenValid())
-                return true;
-            const cachedToken = this.nodelink.credentialManager?.get('apple_media_api_token');
-            if (cachedToken) {
-                this.mediaApiToken = cachedToken;
-                this.parseToken(cachedToken);
-                if (this.isTokenValid()) {
-                    this.tokenInitialized = true;
-                    return true;
-                }
-            }
-            if (this.config.mediaApiToken &&
-                this.config.mediaApiToken !== 'token_here') {
-                this.mediaApiToken = this.config.mediaApiToken;
-                this.parseToken(this.mediaApiToken);
-                if (this.isTokenValid()) {
-                    this.nodelink.credentialManager?.set('apple_media_api_token', this.mediaApiToken, (this.tokenExpiry || 0) - Date.now());
-                    this.tokenInitialized = true;
-                    return true;
-                }
-            }
-            const newToken = await this.fetchNewToken();
-            if (newToken) {
-                this.mediaApiToken = newToken;
-                this.parseToken(newToken);
-                this.nodelink.credentialManager?.set('apple_media_api_token', newToken, (this.tokenExpiry || 0) - Date.now());
+        const cachedToken = this.nodelink.credentialManager?.get('apple_media_api_token');
+        if (cachedToken && cachedToken !== this.rejectedToken) {
+            this.mediaApiToken = cachedToken;
+            this.parseToken(cachedToken);
+            if (this.isTokenValid()) {
                 this.tokenInitialized = true;
                 return true;
             }
-            return false;
         }
-        finally {
-            this.settingUp = false;
+        if (this.config.mediaApiToken &&
+            this.config.mediaApiToken !== 'token_here' &&
+            this.config.mediaApiToken !== this.rejectedToken) {
+            this.mediaApiToken = this.config.mediaApiToken;
+            this.parseToken(this.mediaApiToken);
+            if (this.isTokenValid()) {
+                this.nodelink.credentialManager?.set('apple_media_api_token', this.mediaApiToken, (this.tokenExpiry || 0) - Date.now());
+                this.tokenInitialized = true;
+                return true;
+            }
         }
+        const newToken = await this.fetchNewToken();
+        if (newToken) {
+            this.mediaApiToken = newToken;
+            this.parseToken(newToken);
+            this.nodelink.credentialManager?.set('apple_media_api_token', newToken, (this.tokenExpiry || 0) - Date.now());
+            this.tokenInitialized = true;
+            return true;
+        }
+        return false;
     }
     /**
      * Scrapes a new Media API token from the Apple Music browse page.
@@ -153,7 +221,8 @@ export default class AppleMusicSource {
             if (jsStatus !== 200 || typeof jsData !== 'string')
                 return null;
             const tokenMatch = jsData.match(/(?<token>(ey[\w-]+)\.([\w-]+)\.([\w-]+))/);
-            return tokenMatch?.groups?.token || null;
+            const token = tokenMatch?.groups?.token;
+            return token ? Buffer.from(token).toString('utf8') : null;
         }
         catch {
             return null;
@@ -194,7 +263,7 @@ export default class AppleMusicSource {
      * @returns A promise resolving to the parsed response body or null.
      * @internal
      */
-    async apiRequest(path) {
+    async apiRequest(path, retried = false) {
         if (!this.tokenInitialized || !this.isTokenValid()) {
             const ok = await this.setup();
             if (!ok)
@@ -203,16 +272,20 @@ export default class AppleMusicSource {
         const url = path.startsWith('http')
             ? path
             : `https://amp-api.music.apple.com/v1${path}`;
+        const token = this.mediaApiToken;
         const { body, statusCode } = await http1makeRequest(url, {
             headers: {
-                Authorization: `Bearer ${this.mediaApiToken}`,
+                Authorization: `Bearer ${token}`,
                 Accept: 'application/json',
                 Origin: 'https://music.apple.com'
             }
         });
-        if (statusCode === 401) {
-            this.tokenInitialized = false;
-            return this.apiRequest(path);
+        if (statusCode === 401 && !retried) {
+            if (token && this.mediaApiToken === token) {
+                this.rejectedToken = token;
+                this.tokenInitialized = false;
+            }
+            return this.apiRequest(path, true);
         }
         return typeof statusCode === 'number' &&
             statusCode >= 200 &&
@@ -327,14 +400,26 @@ export default class AppleMusicSource {
             return { loadType: 'empty', data: {} };
         const tracks = await this.paginate(album, `/catalog/${country}/albums/${id}/tracks`);
         return {
-            loadType: 'album',
+            loadType: 'playlist',
             data: {
                 info: {
                     name: album.attributes?.name || 'Unknown Album',
                     selectedTrack: 0
                 },
                 tracks,
-                pluginInfo: {}
+                pluginInfo: {
+                    type: 'album',
+                    identifier: id,
+                    url: album.attributes?.url ??
+                        `https://music.apple.com/${country}/album/${id}`,
+                    artworkUrl: this.parseArtwork(album.attributes?.artwork) || '',
+                    author: album.attributes?.artistName?.trim() || '',
+                    authorUrl: album.attributes?.artistUrl || null,
+                    isAlbum: true,
+                    createdAt: album.attributes?.releaseDate || null,
+                    totalTracks: album.attributes?.trackCount ?? tracks.length,
+                    isPartial: (album.attributes?.trackCount ?? tracks.length) > tracks.length
+                }
             }
         };
     }
@@ -359,7 +444,18 @@ export default class AppleMusicSource {
                     selectedTrack: 0
                 },
                 tracks,
-                pluginInfo: {}
+                pluginInfo: {
+                    type: 'playlist',
+                    identifier: id,
+                    url: playlist.attributes?.url ??
+                        `https://music.apple.com/${country}/playlist/${id}`,
+                    artworkUrl: this.parseArtwork(playlist.attributes?.artwork) || '',
+                    author: playlist.attributes?.curatorName?.trim() || '',
+                    updatedAt: playlist.attributes?.lastModifiedDate || null,
+                    totalTracks: playlist.relationships?.tracks?.meta?.total ?? tracks.length,
+                    isPartial: (playlist.relationships?.tracks?.meta?.total ?? tracks.length) >
+                        tracks.length
+                }
             }
         };
     }
@@ -380,14 +476,22 @@ export default class AppleMusicSource {
             .map((t) => this.buildTrack(t))
             .filter((t) => !!t);
         return {
-            loadType: 'artist',
+            loadType: 'playlist',
             data: {
                 info: {
                     name: `${artist.attributes?.name}'s Top Tracks`,
                     selectedTrack: 0
                 },
                 tracks,
-                pluginInfo: {}
+                pluginInfo: {
+                    type: 'artist',
+                    identifier: id,
+                    url: artist.attributes?.url ??
+                        `https://music.apple.com/${country}/artist/${id}`,
+                    artworkUrl: this.parseArtwork(artist.attributes?.artwork) || '',
+                    author: artist.attributes?.name?.trim() || '',
+                    totalTracks: tracks.length
+                }
             }
         };
     }
@@ -405,7 +509,12 @@ export default class AppleMusicSource {
         const pages = Math.ceil(total / limit);
         const maxPages = parent.type === 'albums' ? this.albumPageLimit : this.playlistPageLimit;
         const allowed = maxPages > 0 ? Math.min(pages, maxPages) : pages;
-        const artwork = this.parseArtwork(parent.attributes?.artwork);
+        // Album tracks share the album's cover. Playlist tracks come from many
+        // albums and carry their own artwork, so the playlist cover must not
+        // replace it.
+        const artwork = parent.type === 'albums'
+            ? this.parseArtwork(parent.attributes?.artwork)
+            : null;
         const editorialVideo = this.extractVideoUrl(parent.attributes);
         const results = baseTracks
             .map((t) => this.buildTrack(t, artwork, editorialVideo))

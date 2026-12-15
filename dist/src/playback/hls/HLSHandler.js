@@ -23,6 +23,7 @@ export default class HLSHandler extends PassThrough {
     strategy;
     startTime;
     fetcher;
+    requests = new AbortController();
     processedSegments;
     processedOrder;
     segmentQueue;
@@ -62,7 +63,7 @@ export default class HLSHandler extends PassThrough {
             localAddress: this.localAddress,
             proxy: this.proxy ?? undefined,
             onResolveUrl: this.onResolveUrl ?? undefined
-        });
+        }, this.requests.signal);
         this.processedSegments = new Set();
         this.processedOrder = [];
         this.segmentQueue = [];
@@ -102,6 +103,7 @@ export default class HLSHandler extends PassThrough {
         if (this.stop)
             return this;
         this.stop = true;
+        this.requests.abort();
         if (this.playlistTimer) {
             clearTimeout(this.playlistTimer);
             this.playlistTimer = null;
@@ -143,7 +145,8 @@ export default class HLSHandler extends PassThrough {
                 headers: this.headers,
                 method: 'GET',
                 localAddress: this.localAddress ?? undefined,
-                proxy: this.proxy ?? undefined
+                proxy: this.proxy ?? undefined,
+                signal: this.requests.signal
             });
             const { body: playlistContent, error, statusCode } = response;
             if (error || statusCode !== 200) {
@@ -177,6 +180,8 @@ export default class HLSHandler extends PassThrough {
             await this._handleMediaPlaylist(parsed, playlistContent);
         }
         catch (err) {
+            if (this.stop)
+                return;
             const error = err;
             if (!this.isLive) {
                 this.destroy(error);
@@ -184,6 +189,7 @@ export default class HLSHandler extends PassThrough {
             }
             logger('warn', 'HLSHandler', `Playlist error (retrying): ${error.message}`);
             this.playlistTimer = setTimeout(() => this._playlistLoop(), 3000);
+            this.playlistTimer.unref?.();
         }
     }
     /** @internal */
@@ -430,6 +436,10 @@ export default class HLSHandler extends PassThrough {
             const [key, promise] = nextEntry.value;
             fetchPool.delete(key);
             const current = await promise;
+            if (this.stop) {
+                current?.stream?.destroy();
+                break;
+            }
             if (!current) {
                 logger('warn', 'HLSHandler', `Skipping failed segment: ${key}`);
                 continue;
@@ -464,6 +474,8 @@ export default class HLSHandler extends PassThrough {
                 }
             }
             catch (err) {
+                if (this.stop)
+                    break;
                 const error = err;
                 logger('error', 'HLSHandler', `Segment processing error: ${error.message}`);
             }
@@ -483,5 +495,6 @@ export default class HLSHandler extends PassThrough {
             return;
         const delay = Math.max(0.5, targetDuration / 2) * 1000;
         this.playlistTimer = setTimeout(() => this._playlistLoop(), delay);
+        this.playlistTimer.unref?.();
     }
 }

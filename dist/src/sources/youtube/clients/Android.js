@@ -1,5 +1,5 @@
 import { logger, makeRequest } from '../../../utils.js';
-import { BaseClient, buildTrack, checkURLType, YOUTUBE_CONSTANTS } from '../common.js';
+import { BaseClient, buildTrack, checkURLType, extractPlaylistSelection, YOUTUBE_CONSTANTS } from '../common.js';
 /**
  * YouTube Android innertube client implementation.
  *
@@ -47,6 +47,21 @@ export default class Android extends BaseClient {
      */
     requirePlayerScript() {
         return false;
+    }
+    /**
+     * Whether this client requires OAuth authentication (REQUIRED).
+     * Will check if the Oauth is configured, and return false if not.
+     */
+    requiresOAuth() {
+        return false;
+    }
+    /**
+     * Returns player parameters for ANDROID playback.
+     *
+     * @returns Base64-encoded player parameters string
+     */
+    getPlayerParams() {
+        return '2AMB';
     }
     /**
      * Searches YouTube for tracks, playlists, channels, or artists.
@@ -228,8 +243,8 @@ export default class Android extends BaseClient {
                 return await this._handlePlayerResponse(playerResponse, sourceName, videoId);
             }
             case YOUTUBE_CONSTANTS.PLAYLIST: {
-                const playlistIdMatch = url.match(/[?&]list=([\w-]+)/);
-                if (!playlistIdMatch?.[1]) {
+                const { playlistId, videoId: currentVideoId, targetIndex } = extractPlaylistSelection(url);
+                if (!playlistId) {
                     logger('error', 'youtube-android', `Could not parse playlist ID from URL: ${url}`);
                     return {
                         loadType: 'error',
@@ -240,9 +255,6 @@ export default class Android extends BaseClient {
                         }
                     };
                 }
-                const playlistId = playlistIdMatch[1];
-                const videoIdMatch = url.match(/[?&]v=([\w-]+)/);
-                const currentVideoId = videoIdMatch?.[1] ?? null;
                 const isRadio = playlistId.startsWith('RD');
                 logger('debug', 'YouTube-Android', `User-Agent for playlist request: ${this.getClient(context).client.userAgent}`);
                 const requestBody = isRadio
@@ -257,39 +269,50 @@ export default class Android extends BaseClient {
                     requestBody.videoId = currentVideoId;
                 }
                 const playlistProxy = this.getProxy();
-                const playlistStart = Date.now();
-                const { body: playlistResponseRaw, statusCode } = await makeRequest(`${apiEndpoint}/youtubei/v1/${isRadio ? 'next' : 'browse'}`, {
-                    headers: {
-                        'User-Agent': this.getClient(context).client.userAgent,
-                        ...(context.client.visitorData
-                            ? { 'X-Goog-Visitor-Id': context.client.visitorData }
-                            : {}),
-                        'X-YouTube-Client-Name': '3',
-                        'X-YouTube-Client-Version': this.getClient(context).client.clientVersion
-                    },
-                    body: requestBody,
-                    method: 'POST',
-                    disableBodyCompression: true,
-                    proxy: playlistProxy
-                });
-                reportProxyStatus(playlistProxy, statusCode === 200, statusCode, Date.now() - playlistStart);
-                if (statusCode !== 200) {
-                    const errMsg = `Failed to fetch playlist. Status: ${statusCode}`;
-                    logger('error', 'youtube-android', `Error loading playlist ${playlistId}: ${errMsg}`);
-                    return {
-                        loadType: 'error',
-                        exception: {
-                            message: errMsg,
-                            severity: 'common',
-                            cause: 'Upstream'
-                        }
-                    };
+                const playlistUrl = `${apiEndpoint}/youtubei/v1/${isRadio ? 'next' : 'browse'}`;
+                /* INFO: Radio responses also include the watch page, which is expensive
+                  to parse. Keep an unfiltered attempt for unsupported response shapes. */
+                const radioFields = '?fields=contents(singleColumnWatchNextResults(playlist))';
+                for (const fields of isRadio ? [radioFields, ''] : ['']) {
+                    const playlistStart = Date.now();
+                    const { body: playlistResponseRaw, statusCode } = await makeRequest(playlistUrl + fields, {
+                        headers: {
+                            'User-Agent': this.getClient(context).client.userAgent,
+                            ...(context.client.visitorData
+                                ? { 'X-Goog-Visitor-Id': context.client.visitorData }
+                                : {}),
+                            'X-YouTube-Client-Name': '3',
+                            'X-YouTube-Client-Version': this.getClient(context).client.clientVersion
+                        },
+                        body: requestBody,
+                        method: 'POST',
+                        disableBodyCompression: true,
+                        proxy: playlistProxy
+                    });
+                    if (fields && statusCode === 400)
+                        continue;
+                    reportProxyStatus(playlistProxy, statusCode === 200, statusCode, Date.now() - playlistStart);
+                    if (statusCode !== 200) {
+                        const errMsg = `Failed to fetch playlist. Status: ${statusCode}`;
+                        logger('error', 'youtube-android', `Error loading playlist ${playlistId}: ${errMsg}`);
+                        return {
+                            loadType: 'error',
+                            exception: {
+                                message: errMsg,
+                                severity: 'common',
+                                cause: 'Upstream'
+                            }
+                        };
+                    }
+                    const playlistResponse = playlistResponseRaw;
+                    if (!isRadio) {
+                        return await this._handleBrowsePlaylistResponse(playlistId, playlistResponse, sourceName, context, currentVideoId, targetIndex);
+                    }
+                    const result = await this._handlePlaylistResponse(playlistId, currentVideoId, playlistResponse, sourceName, context, targetIndex);
+                    if (!fields || result.loadType !== 'empty')
+                        return result;
                 }
-                const playlistResponse = playlistResponseRaw;
-                if (!isRadio) {
-                    return await this._handleBrowsePlaylistResponse(playlistId, playlistResponse, sourceName, context);
-                }
-                return await this._handlePlaylistResponse(playlistId, currentVideoId, playlistResponse, sourceName);
+                return { loadType: 'empty', data: {} };
             }
             default:
                 return { loadType: 'empty', data: {} };

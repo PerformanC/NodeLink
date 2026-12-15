@@ -19,6 +19,7 @@ export class VolumeTransformer extends Transform {
     sampleRate;
     channels;
     lookaheadSamples;
+    reuseInputBuffer;
     lookaheadBuffer;
     lookaheadIndex;
     lookaheadFull;
@@ -40,7 +41,7 @@ export class VolumeTransformer extends Transform {
      * @param options - Transformation options.
      */
     constructor(options = {}) {
-        const { volume = 1, fadeDurationMs = 1000, fadeCurve = DEFAULT_CURVE, sampleRate = 48000, channels = 2, limiterThreshold = 0.95, limiterSoftness = 0.4, enableAGC = true, lookaheadMs = 5, ...rest } = options;
+        const { volume = 1, fadeDurationMs = 1000, fadeCurve = DEFAULT_CURVE, sampleRate = 48000, channels = 2, limiterThreshold = 0.95, limiterSoftness = 0.4, enableAGC = true, lookaheadMs = 5, reuseInputBuffer = false, ...rest } = options;
         super({ highWaterMark: 3840, ...rest });
         this.sampleRate =
             Number.isFinite(sampleRate) && sampleRate > 0
@@ -53,6 +54,7 @@ export class VolumeTransformer extends Transform {
         this.lookaheadSamples =
             Math.max(0, Math.round((lookaheadMs / 1000) * this.sampleRate)) * this.channels;
         this.lookaheadBuffer = new Int16Array(this.lookaheadSamples);
+        this.reuseInputBuffer = reuseInputBuffer;
         this.lookaheadIndex = 0;
         this.lookaheadFull = false;
         const initialVolume = Number.isFinite(volume) ? volume : 1;
@@ -94,6 +96,13 @@ export class VolumeTransformer extends Transform {
             this.agc = null;
         }
     }
+    /** Reset Protected normalizer history when crossfade promotes a new track. */
+    resetAGC() {
+        this.agc?.reset();
+    }
+    getRequestedVolume() {
+        return this.targetVolume;
+    }
     _getFadeCurveValue(progress) {
         const clamped = Math.min(1, Math.max(0, progress));
         switch (this.fadeCurve) {
@@ -134,19 +143,6 @@ export class VolumeTransformer extends Transform {
             this.currentVolume = gainEnd;
         }
         return { gainStart, gainEnd };
-    }
-    _viewResult = { buffer: null, view: null, useBufferOps: true };
-    _prepareView(buffer, sampleCount) {
-        this._viewResult.buffer = buffer;
-        if (buffer.byteOffset % 2 === 0) {
-            this._viewResult.view = new Int16Array(buffer.buffer, buffer.byteOffset, sampleCount);
-            this._viewResult.useBufferOps = false;
-        }
-        else {
-            this._viewResult.view = null;
-            this._viewResult.useBufferOps = true;
-        }
-        return this._viewResult;
     }
     _applyLimiter(value) {
         const abs = Math.abs(value);
@@ -190,7 +186,9 @@ export class VolumeTransformer extends Transform {
         const usableSamples = chunk.length >> 1;
         if (!usableSamples)
             return chunk;
-        const { view, useBufferOps } = this._prepareView(chunk, usableSamples);
+        const view = chunk.byteOffset % 2 === 0
+            ? new Int16Array(chunk.buffer, chunk.byteOffset, usableSamples)
+            : null;
         if (this.agc && view) {
             this.agc.process(view);
         }
@@ -198,39 +196,31 @@ export class VolumeTransformer extends Transform {
         const gainStep = usableSamples > 1 ? (gainEnd - gainStart) / (usableSamples - 1) : 0;
         let gain = gainStart;
         if (this.lookaheadSamples > 0 && this.lookaheadBuffer) {
-            const outputBuffer = alignedBufferIfRequired(chunk.length);
-            const outputView = new Int16Array(outputBuffer.buffer, outputBuffer.byteOffset, usableSamples);
-            if (useBufferOps) {
-                for (let i = 0; i < usableSamples; i++) {
-                    const rawSample = chunk.readInt16LE(i * 2);
-                    const scaled = rawSample * gain;
-                    const limited = this._applyLimiter(scaled);
-                    const outputSample = this.lookaheadBuffer[this.lookaheadIndex] ?? 0;
-                    this.lookaheadBuffer[this.lookaheadIndex] = limited;
-                    this.lookaheadIndex =
-                        (this.lookaheadIndex + 1) % this.lookaheadSamples;
-                    outputView[i] = this._clampToInt16(outputSample);
-                    gain += gainStep;
-                }
+            const reuseInput = this.reuseInputBuffer && view && chunk.length % 2 === 0;
+            const outputBuffer = reuseInput
+                ? chunk
+                : alignedBufferIfRequired(chunk.length);
+            const outputView = reuseInput
+                ? view
+                : new Int16Array(outputBuffer.buffer, outputBuffer.byteOffset, usableSamples);
+            /* INFO: The Int16 delay line already holds integer samples in range. */
+            const delay = this.lookaheadBuffer;
+            let index = this.lookaheadIndex;
+            for (let i = 0; i < usableSamples; i++) {
+                const rawSample = view ? (view[i] ?? 0) : chunk.readInt16LE(i * 2);
+                const outputSample = delay[index] ?? 0;
+                delay[index] = this._applyLimiter(rawSample * gain);
+                if (++index === delay.length)
+                    index = 0;
+                outputView[i] = outputSample;
+                gain += gainStep;
             }
-            else if (view) {
-                for (let i = 0; i < view.length; i++) {
-                    const rawSample = view[i] ?? 0;
-                    const scaled = rawSample * gain;
-                    const limited = this._applyLimiter(scaled);
-                    const outputSample = this.lookaheadBuffer[this.lookaheadIndex] ?? 0;
-                    this.lookaheadBuffer[this.lookaheadIndex] = limited;
-                    this.lookaheadIndex =
-                        (this.lookaheadIndex + 1) % this.lookaheadSamples;
-                    outputView[i] = this._clampToInt16(outputSample);
-                    gain += gainStep;
-                }
-            }
-            if (this.lookaheadIndex === 0)
+            this.lookaheadIndex = index;
+            if (index === 0)
                 this.lookaheadFull = true;
             return outputBuffer;
         }
-        if (useBufferOps) {
+        if (!view) {
             for (let i = 0; i < usableSamples; i++) {
                 const scaled = chunk.readInt16LE(i * 2) * gain;
                 const limited = this._applyLimiter(scaled);
@@ -238,13 +228,35 @@ export class VolumeTransformer extends Transform {
                 gain += gainStep;
             }
         }
-        else if (view) {
+        else {
             for (let i = 0; i < view.length; i++) {
                 const scaled = (view[i] ?? 0) * gain;
                 const limited = this._applyLimiter(scaled);
                 view[i] = this._clampToInt16(limited);
                 gain += gainStep;
             }
+        }
+        return chunk;
+    }
+    /** Protected-only Float32 gain path; it preserves out-of-range headroom. */
+    processFloat32(chunk) {
+        if (chunk.length % (4 * this.channels) !== 0) {
+            throw new RangeError('Protected volume input must contain complete Float32 frames');
+        }
+        const sampleCount = chunk.length / 4;
+        if (sampleCount === 0)
+            return chunk;
+        if (this.agc)
+            this.agc.processFloat32(chunk);
+        const { gainStart, gainEnd } = this._computeFadeGains(sampleCount);
+        const step = sampleCount > 1 ? (gainEnd - gainStart) / (sampleCount - 1) : 0;
+        for (let i = 0; i < sampleCount; i++) {
+            const offset = i * 4;
+            const value = chunk.readFloatLE(offset) * (gainStart + step * i);
+            if (!Number.isFinite(value) || Math.abs(value) > 3.4028234663852886e38) {
+                throw new RangeError(`Protected volume overflow at sample ${i}`);
+            }
+            chunk.writeFloatLE(value, offset);
         }
         return chunk;
     }

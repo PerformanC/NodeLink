@@ -61,15 +61,18 @@ function decodeSecret(encoded) {
  * Falls back to hardcoded secret data when remote fetch fails.
  * @internal
  */
-async function ensureTotpSecrets() {
+async function ensureTotpSecrets(signal) {
+    signal?.throwIfAborted();
     const now = Date.now();
     if (currentTotpSecret && now - lastSecretFetchTime < SECRET_FETCH_INTERVAL) {
         return;
     }
     try {
         const res = await http1makeRequest(SECRETS_URL, {
-            headers: { Accept: 'application/json' }
+            headers: { Accept: 'application/json' },
+            signal
         });
+        signal?.throwIfAborted();
         if (res.statusCode !== 200 || !res.body) {
             throw new Error('Failed to fetch secrets');
         }
@@ -87,6 +90,7 @@ async function ensureTotpSecrets() {
         lastSecretFetchTime = now;
     }
     catch (e) {
+        signal?.throwIfAborted();
         logger('warn', 'SpotifyAuth', `Error fetching TOTP secrets: ${e instanceof Error ? e.message : String(e)}. Using fallback.`);
         if (!currentTotpSecret) {
             const fallbackData = [
@@ -105,14 +109,16 @@ async function ensureTotpSecrets() {
  * @returns Server time in milliseconds or local timestamp fallback.
  * @internal
  */
-async function getServerTime(spDc) {
+async function getServerTime(spDc, signal) {
     try {
         const headers = { 'User-Agent': USER_AGENT_MOBILE };
         if (spDc)
             headers.Cookie = `sp_dc=${spDc}`;
         const res = await http1makeRequest('https://open.spotify.com/api/server-time', {
-            headers
+            headers,
+            signal
         });
+        signal?.throwIfAborted();
         if (res.statusCode !== 200 || !res.body) {
             throw new Error('Failed to get time');
         }
@@ -124,6 +130,7 @@ async function getServerTime(spDc) {
             : Date.now();
     }
     catch {
+        signal?.throwIfAborted();
         return Date.now();
     }
 }
@@ -159,9 +166,9 @@ function generateTOTP(secretHex, timestampMs, step = 30) {
  * @returns Raw Spotify token response payload.
  * @internal
  */
-async function performTokenRequest(secret, version, spDc, productType) {
+async function performTokenRequest(secret, version, spDc, productType, signal) {
     const isWebPlayer = productType === 'web-player';
-    const serverTimeMs = await getServerTime(spDc);
+    const serverTimeMs = await getServerTime(spDc, signal);
     const totpLocal = generateTOTP(secret, serverTimeMs, 30);
     const totpServer = generateTOTP(secret, serverTimeMs, 900);
     const url = new URL('https://open.spotify.com/api/token');
@@ -185,8 +192,10 @@ async function performTokenRequest(secret, version, spDc, productType) {
         headers.Cookie = `sp_dc=${spDc}`;
     const res = await http1makeRequest(url.toString(), {
         method: 'GET',
-        headers
+        headers,
+        signal
     });
+    signal?.throwIfAborted();
     if (res.statusCode !== 200 || !res.body) {
         throw new Error(`Spotify Auth Error: ${res.statusCode}`);
     }
@@ -201,20 +210,22 @@ async function performTokenRequest(secret, version, spDc, productType) {
  * @returns Spotify token payload.
  * @public
  */
-export async function getLocalToken(spDc, productType = 'mobile-web-player') {
+export async function getLocalToken(spDc, productType = 'mobile-web-player', signal) {
+    signal?.throwIfAborted();
     try {
         const primarySecret = ENCODED_SECRETS[0];
         if (!primarySecret)
             throw new Error('Missing primary encoded secret');
         const nativeSecret = decodeSecret(primarySecret.secret).toString('hex');
         const nativeVersion = String(primarySecret.version);
-        return await performTokenRequest(nativeSecret, nativeVersion, spDc, productType);
+        return await performTokenRequest(nativeSecret, nativeVersion, spDc, productType, signal);
     }
     catch {
-        await ensureTotpSecrets();
+        signal?.throwIfAborted();
+        await ensureTotpSecrets(signal);
         if (!currentTotpSecret) {
             throw new Error('No TOTP secret available');
         }
-        return await performTokenRequest(currentTotpSecret, currentTotpVersion || '19', spDc, productType);
+        return await performTokenRequest(currentTotpSecret, currentTotpVersion || '19', spDc, productType, signal);
     }
 }

@@ -1,27 +1,5 @@
-/**
- * Builds a strongly typed runtime view for the metrics endpoint.
- *
- * @param nodelink - Router-facing runtime instance.
- * @returns Runtime compatible with the metrics endpoint.
- */
-function getMetricsRuntime(nodelink) {
-    return nodelink;
-}
-/**
- * Handles `GET /metrics` requests.
- *
- * When Prometheus metrics are disabled, the route returns HTTP 503 with a
- * plain-text explanation. Otherwise it writes the registry exposition format
- * returned by `prom-client`.
- *
- * @param nodelink - Router-facing NodeLink runtime.
- * @param _req - Incoming HTTP request. This endpoint does not inspect it.
- * @param res - Outgoing HTTP response.
- * @returns Promise that resolves once the metrics payload has been written.
- */
 async function handler(nodelink, _req, res) {
-    const runtime = getMetricsRuntime(nodelink);
-    const register = runtime.statsManager.promRegister;
+    const register = nodelink.statsManager.getRegistry();
     if (!register) {
         res.writeHead(503, { 'Content-Type': 'text/plain' });
         res.end('Metrics are disabled');

@@ -53,58 +53,43 @@ async function handleGetSponsorBlock(req, res, pathParams, runtime, sendResponse
     }
 }
 /**
- * Handles `PATCH /sessions/:id/players/:guildId/sponsorblock`.
+ * Handles PATCH and POST requests to `/sessions/:id/players/:guildId/sponsorblock`.
  */
-async function handlePatchSponsorBlock(req, res, pathParams, runtime, sendResponse) {
+async function handleSponsorBlockUpdate(req, res, pathParams, runtime, sendResponse) {
     const session = runtime.sessions.get(pathParams.sessionId);
     if (!session) {
         sendErrorResponse(req, res, 404, 'Not Found', "The provided sessionId doesn't exist.", req.url || '');
         return;
     }
-    const body = req.body;
-    if (!body || typeof body !== 'object' || Array.isArray(body)) {
-        sendErrorResponse(req, res, 400, 'Bad Request', 'Invalid body', req.url || '');
-        return;
-    }
+    const { guildId } = pathParams;
     try {
-        const result = await session.players.updateSponsorBlock(pathParams.guildId, {
-            enabled: body.enabled,
-            categories: body.categories,
-            actionTypes: body.actionTypes,
-            skipMarginMs: body.skipMarginMs
-        });
+        let result;
+        if (req.method === 'PATCH') {
+            const body = req.body;
+            if (!body || typeof body !== 'object' || Array.isArray(body)) {
+                sendErrorResponse(req, res, 400, 'Bad Request', 'Invalid body', req.url || '');
+                return;
+            }
+            result = await session.players.updateSponsorBlock(guildId, {
+                enabled: body.enabled,
+                categories: body.categories,
+                actionTypes: body.actionTypes,
+                skipMarginMs: body.skipMarginMs
+            });
+        }
+        else {
+            const body = req.body;
+            if (!Array.isArray(body?.segments)) {
+                sendErrorResponse(req, res, 400, 'Bad Request', 'Invalid segments array', req.url || '');
+                return;
+            }
+            result = await session.players.setSponsorBlockSegments(guildId, body.segments);
+        }
         if (result && 'status' in result && result.status !== 200) {
             sendErrorResponse(req, res, result.status || 500, 'Internal Server Error', result.message || 'Operation failed', req.url || '');
             return;
         }
-        sendResponse(req, res, await session.players.getSponsorBlock(pathParams.guildId), 200);
-    }
-    catch (error) {
-        const errorMessage = error instanceof Error ? error.message : 'Player not found';
-        sendErrorResponse(req, res, 404, 'Not Found', errorMessage, req.url || '');
-    }
-}
-/**
- * Handles `POST /sessions/:id/players/:guildId/sponsorblock`.
- */
-async function handlePostSponsorBlock(req, res, pathParams, runtime, sendResponse) {
-    const session = runtime.sessions.get(pathParams.sessionId);
-    if (!session) {
-        sendErrorResponse(req, res, 404, 'Not Found', "The provided sessionId doesn't exist.", req.url || '');
-        return;
-    }
-    const body = req.body;
-    if (!body?.segments || !Array.isArray(body.segments)) {
-        sendErrorResponse(req, res, 400, 'Bad Request', 'Invalid segments array', req.url || '');
-        return;
-    }
-    try {
-        const result = await session.players.setSponsorBlockSegments(pathParams.guildId, body.segments);
-        if (result && 'status' in result && result.status !== 200) {
-            sendErrorResponse(req, res, result.status || 500, 'Internal Server Error', result.message || 'Operation failed', req.url || '');
-            return;
-        }
-        sendResponse(req, res, await session.players.getSponsorBlock(pathParams.guildId), 200);
+        sendResponse(req, res, await session.players.getSponsorBlock(guildId), 200);
     }
     catch (error) {
         const errorMessage = error instanceof Error ? error.message : 'Player not found';
@@ -148,12 +133,8 @@ async function handler(nodelink, req, res, sendResponse, parsedUrl) {
         await handleGetSponsorBlock(req, res, pathParams, runtime, sendResponse);
         return;
     }
-    if (req.method === 'PATCH') {
-        await handlePatchSponsorBlock(req, res, pathParams, runtime, sendResponse);
-        return;
-    }
-    if (req.method === 'POST') {
-        await handlePostSponsorBlock(req, res, pathParams, runtime, sendResponse);
+    if (req.method === 'PATCH' || req.method === 'POST') {
+        await handleSponsorBlockUpdate(req, res, pathParams, runtime, sendResponse);
         return;
     }
     if (req.method === 'DELETE') {

@@ -22,7 +22,7 @@ function isEncodedTrackList(body) {
  * @returns Normalized list where spaces are replaced with `+`.
  */
 function normalizeEncodedTracks(encodedTracks) {
-    return encodedTracks.map((encodedTrack) => encodedTrack.replace(/ /g, '+'));
+    return encodedTracks.map((encodedTrack) => encodedTrack.trim().replace(/ /g, '+'));
 }
 /**
  * Decodes a batch of encoded tracks using the shared utility.

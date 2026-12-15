@@ -86,8 +86,14 @@ async function handler(nodelink, req, res, sendResponse, parsedUrl) {
                 itag
             });
         }
-        else {
+        else if (runtime.sourceWorkerManager) {
+            urlResult = await runtime.sourceWorkerManager.execute('getTrackUrl', { track: decodedTrack.info, itag });
+        }
+        else if (runtime.sources) {
             urlResult = await runtime.sources.getTrackUrl(decodedTrack.info, itag);
+        }
+        else {
+            throw new Error('No source manager is available for track resolution.');
         }
         if (urlResult.exception) {
             sendErrorResponse(req, res, 500, 'Internal Server Error', urlResult.exception.message, parsedUrl.pathname);

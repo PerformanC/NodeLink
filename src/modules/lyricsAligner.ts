@@ -5,6 +5,7 @@ import type {
   SequenceMatch,
   YouTubeLyricsAlignmentData
 } from '../typings/modules/lyricsAligner.types.ts'
+import { readLyricsTimestamp } from './lyricsTiming.ts'
 
 /**
  * Calculates normalized similarity between two strings.
@@ -64,8 +65,9 @@ function cleanWord(text?: string): string {
   return text
     .replace(/\[.*?\]/g, '')
     .replace(/\(.*?\)/g, '')
+    .normalize('NFKC')
     .toLowerCase()
-    .replace(/[^a-z0-9]/g, '')
+    .replace(/[^\p{L}\p{N}\p{M}]/gu, '')
 }
 
 /**
@@ -83,17 +85,27 @@ function flattenYouTubeLyrics(
   for (const line of ytLyrics.lines) {
     if (line.text && /^\[.*\]$/.test(line.text.trim())) continue
 
-    if (line.words) {
+    if (line.words && line.words.length > 0) {
       for (const word of line.words) {
-        const clean = cleanWord(word.text)
-        if (clean.length > 0) {
-          words.push({
-            text: clean,
-            time: parseInt(String(word.timestamp ?? word.time ?? 0), 10)
-          })
-        }
+        if (!word.text) continue
+        const wordTokens = word.text.trim().split(/\s+/)
+        const durationPerWord = (word.duration || 0) / (wordTokens.length || 1)
+        const baseTime = readLyricsTimestamp(word.timestamp ?? word.time)
+        if (baseTime === undefined) continue
+
+        wordTokens.forEach((token, index) => {
+          const clean = cleanWord(token)
+          if (clean.length > 0) {
+            words.push({
+              text: clean,
+              time: baseTime + Math.round(index * durationPerWord)
+            })
+          }
+        })
       }
     } else if (line.text) {
+      const lineStart = readLyricsTimestamp(line.time)
+      if (lineStart === undefined) continue
       const lineText = line.text.trim()
       const lineWords = lineText.split(/\s+/)
       const durationPerWord = (line.duration || 2000) / (lineWords.length || 1)
@@ -103,7 +115,7 @@ function flattenYouTubeLyrics(
         if (clean.length > 0) {
           words.push({
             text: clean,
-            time: parseInt(String(line.time), 10) + index * durationPerWord
+            time: lineStart + index * durationPerWord
           })
         }
       })
@@ -212,6 +224,7 @@ export function alignLyrics(
 
   const MAX_JUMP_MS = 2500
   const SEARCH_LOOKAHEAD = 25000
+  const EXTENDED_LOOKAHEAD = 90000
 
   for (let i = 0; i < hqLyrics.length; i++) {
     const line = hqLyrics[i]
@@ -219,12 +232,24 @@ export function alignLyrics(
     const words = getLineWords(line.text)
     const predictedYtTime = line.time + currentOffset
 
-    const match = findBestSequenceMatch(
+    let match = findBestSequenceMatch(
       words,
       ytWords,
       lastYtIndex,
       predictedYtTime + SEARCH_LOOKAHEAD
     )
+
+    if (!match && words.length >= 4) {
+      const extendedMatch = findBestSequenceMatch(
+        words,
+        ytWords,
+        lastYtIndex,
+        predictedYtTime + EXTENDED_LOOKAHEAD
+      )
+      if (extendedMatch && extendedMatch.score >= 0.85) {
+        match = extendedMatch
+      }
+    }
 
     let offsetToUse = currentOffset
 
@@ -266,9 +291,30 @@ export function alignLyrics(
       offsetToUse = currentOffset
     }
 
+    if (!offsetInitialized) {
+      alignedLines.push(line)
+      continue
+    }
+    const newTime = Math.max(0, Math.round(line.time + offsetToUse))
+    const delta = newTime - line.time
+    const shiftedWords = line.words?.map((word) => {
+      const updated = { ...word }
+      for (const field of ['timestamp', 'time'] as const) {
+        const original = word[field]
+        const time = readLyricsTimestamp(original)
+        if (time !== undefined) {
+          const shifted = Math.max(0, time + delta)
+          updated[field] =
+            typeof original === 'string' ? String(shifted) : shifted
+        }
+      }
+      return updated
+    })
+
     alignedLines.push({
       ...line,
-      time: Math.max(0, Math.round(line.time + offsetToUse - 50))
+      time: newTime,
+      ...(shiftedWords ? { words: shiftedWords } : {})
     })
   }
 

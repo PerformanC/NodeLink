@@ -171,9 +171,9 @@ async function handleGetSponsorBlock(
 }
 
 /**
- * Handles `PATCH /sessions/:id/players/:guildId/sponsorblock`.
+ * Handles PATCH and POST requests to `/sessions/:id/players/:guildId/sponsorblock`.
  */
-async function handlePatchSponsorBlock(
+async function handleSponsorBlockUpdate(
   req: ApiRequest,
   res: ApiResponse,
   pathParams: SponsorBlockPathParams,
@@ -193,35 +193,42 @@ async function handlePatchSponsorBlock(
     return
   }
 
-  const body = req.body as Partial<PlayerSponsorBlockState>
-  if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    sendErrorResponse(
-      req,
-      res,
-      400,
-      'Bad Request',
-      'Invalid body',
-      req.url || ''
-    )
-    return
-  }
-
+  const { guildId } = pathParams
   try {
-    const result = await session.players.updateSponsorBlock(
-      pathParams.guildId,
-      {
+    let result: PlayerCommandResponse | undefined
+    if (req.method === 'PATCH') {
+      const body = req.body as Partial<PlayerSponsorBlockState>
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendErrorResponse(
+          req, res, 400, 'Bad Request', 'Invalid body', req.url || ''
+        )
+        return
+      }
+      result = await session.players.updateSponsorBlock(guildId, {
         enabled: body.enabled,
         categories: body.categories,
         actionTypes: body.actionTypes,
         skipMarginMs: body.skipMarginMs
+      })
+    } else {
+      const body = req.body as { segments: SponsorBlockSegment[] }
+      if (!Array.isArray(body?.segments)) {
+        sendErrorResponse(
+          req, res, 400, 'Bad Request', 'Invalid segments array', req.url || ''
+        )
+        return
       }
-    )
+      result = await session.players.setSponsorBlockSegments(
+        guildId,
+        body.segments
+      )
+    }
 
     if (result && 'status' in result && result.status !== 200) {
       sendErrorResponse(
         req,
         res,
-        (result.status as number) || 500,
+        result.status || 500,
         'Internal Server Error',
         result.message || 'Operation failed',
         req.url || ''
@@ -229,79 +236,7 @@ async function handlePatchSponsorBlock(
       return
     }
 
-    sendResponse(
-      req,
-      res,
-      await session.players.getSponsorBlock(pathParams.guildId),
-      200
-    )
-  } catch (error) {
-    const errorMessage =
-      error instanceof Error ? error.message : 'Player not found'
-    sendErrorResponse(req, res, 404, 'Not Found', errorMessage, req.url || '')
-  }
-}
-
-/**
- * Handles `POST /sessions/:id/players/:guildId/sponsorblock`.
- */
-async function handlePostSponsorBlock(
-  req: ApiRequest,
-  res: ApiResponse,
-  pathParams: SponsorBlockPathParams,
-  runtime: SponsorBlockRuntime,
-  sendResponse: ApiSendResponse
-): Promise<void> {
-  const session = runtime.sessions.get(pathParams.sessionId)
-  if (!session) {
-    sendErrorResponse(
-      req,
-      res,
-      404,
-      'Not Found',
-      "The provided sessionId doesn't exist.",
-      req.url || ''
-    )
-    return
-  }
-
-  const body = req.body as { segments: SponsorBlockSegment[] }
-  if (!body?.segments || !Array.isArray(body.segments)) {
-    sendErrorResponse(
-      req,
-      res,
-      400,
-      'Bad Request',
-      'Invalid segments array',
-      req.url || ''
-    )
-    return
-  }
-
-  try {
-    const result = await session.players.setSponsorBlockSegments(
-      pathParams.guildId,
-      body.segments
-    )
-
-    if (result && 'status' in result && result.status !== 200) {
-      sendErrorResponse(
-        req,
-        res,
-        (result.status as number) || 500,
-        'Internal Server Error',
-        result.message || 'Operation failed',
-        req.url || ''
-      )
-      return
-    }
-
-    sendResponse(
-      req,
-      res,
-      await session.players.getSponsorBlock(pathParams.guildId),
-      200
-    )
+    sendResponse(req, res, await session.players.getSponsorBlock(guildId), 200)
   } catch (error) {
     const errorMessage =
       error instanceof Error ? error.message : 'Player not found'
@@ -385,13 +320,8 @@ async function handler(
     return
   }
 
-  if (req.method === 'PATCH') {
-    await handlePatchSponsorBlock(req, res, pathParams, runtime, sendResponse)
-    return
-  }
-
-  if (req.method === 'POST') {
-    await handlePostSponsorBlock(req, res, pathParams, runtime, sendResponse)
+  if (req.method === 'PATCH' || req.method === 'POST') {
+    await handleSponsorBlockUpdate(req, res, pathParams, runtime, sendResponse)
     return
   }
 

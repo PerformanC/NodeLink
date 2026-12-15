@@ -24,7 +24,7 @@ export default class TrackCacheManager extends BaseCacheManager {
      * Creates a new track cache manager instance.
      * @param nodelink - NodeLink runtime context.
      */
-    constructor(nodelink) {
+    constructor(nodelink, overrides) {
         const password = TrackCacheManager._resolvePassword(nodelink.options);
         const cacheOptions = TrackCacheManager._resolveCacheOptions(nodelink.options);
         super({
@@ -35,6 +35,7 @@ export default class TrackCacheManager extends BaseCacheManager {
             saveDelayMs: DEFAULT_SAVE_DELAY_MS,
             cleanupIntervalMs: cacheOptions.cleanupIntervalMs,
             maxEntries: cacheOptions.maxEntries,
+            maxHotEntries: overrides?.maxHotEntries,
             diskCacheEnabled: nodelink.options.cache?.diskEnabled ?? true
         });
         this.nodelink = nodelink;
@@ -44,9 +45,8 @@ export default class TrackCacheManager extends BaseCacheManager {
      * @param source - Source name (e.g., "youtube").
      * @param identifier - Track identifier.
      */
-    get(source, identifier) {
-        const key = `${source}:${identifier}`;
-        const entry = this._getValidEntry(key);
+    get(source, identifier, options) {
+        const entry = this._getValidEntry(`${source}:${identifier}`, options?.shared);
         return entry ? entry.value : null;
     }
     /**
@@ -58,15 +58,7 @@ export default class TrackCacheManager extends BaseCacheManager {
      */
     set(source, identifier, value, ttlMs = DEFAULT_TTL_MS) {
         const key = `${source}:${identifier}`;
-        const now = Date.now();
-        this.cache.set(key, {
-            value,
-            createdAt: now,
-            updatedAt: now,
-            expiresAt: ttlMs > 0 ? now + ttlMs : null
-        });
-        this._enforceMaxEntries();
-        this.save();
+        this._setEntry(key, value, ttlMs);
     }
     /**
      * Deletes a cached value by source/identifier.
@@ -75,10 +67,14 @@ export default class TrackCacheManager extends BaseCacheManager {
      */
     delete(source, identifier) {
         const key = `${source}:${identifier}`;
-        const deleted = this.cache.delete(key);
-        if (deleted)
-            this.save();
-        return deleted;
+        return this._deleteEntry(key);
+    }
+    get supportsSharedUpdates() {
+        return this._canUpdateSharedEntries;
+    }
+    /** Atomically updates a track entry visible to all workers using this cache. */
+    updateShared(source, identifier, initial, update, expiration) {
+        return this._updateSharedEntry(`${source}:${identifier}`, initial, update, expiration);
     }
     static _resolveCacheOptions(options) {
         const playback = options.playback;

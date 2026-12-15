@@ -41,6 +41,7 @@ export default class HLSHandler extends PassThrough {
   private readonly strategy: HLSFetchStrategy
   private startTime: number
   private readonly fetcher: SegmentFetcher
+  private readonly requests = new AbortController()
   private readonly processedSegments: Set<string | number>
   private readonly processedOrder: Array<string | number>
   private segmentQueue: HLSSegment[]
@@ -78,12 +79,15 @@ export default class HLSHandler extends PassThrough {
       (options.type?.includes('fmp4') ? 'segmented' : 'streaming')
     this.startTime = (options.startTime ?? 0) / 1000
 
-    this.fetcher = new SegmentFetcher({
-      headers: this.headers,
-      localAddress: this.localAddress,
-      proxy: this.proxy ?? undefined,
-      onResolveUrl: this.onResolveUrl ?? undefined
-    })
+    this.fetcher = new SegmentFetcher(
+      {
+        headers: this.headers,
+        localAddress: this.localAddress,
+        proxy: this.proxy ?? undefined,
+        onResolveUrl: this.onResolveUrl ?? undefined
+      },
+      this.requests.signal
+    )
 
     this.processedSegments = new Set<string | number>()
     this.processedOrder = []
@@ -128,6 +132,7 @@ export default class HLSHandler extends PassThrough {
     if (this.stop) return this
 
     this.stop = true
+    this.requests.abort()
 
     if (this.playlistTimer) {
       clearTimeout(this.playlistTimer)
@@ -178,7 +183,8 @@ export default class HLSHandler extends PassThrough {
         headers: this.headers,
         method: 'GET',
         localAddress: this.localAddress ?? undefined,
-        proxy: this.proxy ?? undefined
+        proxy: this.proxy ?? undefined,
+        signal: this.requests.signal
       })
 
       const { body: playlistContent, error, statusCode } = response
@@ -215,6 +221,7 @@ export default class HLSHandler extends PassThrough {
 
       await this._handleMediaPlaylist(parsed, playlistContent as string)
     } catch (err) {
+      if (this.stop) return
       const error = err as Error
       if (!this.isLive) {
         this.destroy(error)
@@ -226,6 +233,7 @@ export default class HLSHandler extends PassThrough {
         `Playlist error (retrying): ${error.message}`
       )
       this.playlistTimer = setTimeout(() => this._playlistLoop(), 3000)
+      this.playlistTimer.unref?.()
     }
   }
 
@@ -576,6 +584,10 @@ export default class HLSHandler extends PassThrough {
       fetchPool.delete(key)
 
       const current = await promise
+      if (this.stop) {
+        current?.stream?.destroy()
+        break
+      }
       if (!current) {
         logger('warn', 'HLSHandler', `Skipping failed segment: ${key}`)
         continue
@@ -610,6 +622,7 @@ export default class HLSHandler extends PassThrough {
           this.activeSegmentStreams.delete(key)
         }
       } catch (err) {
+        if (this.stop) break
         const error = err as Error
         logger(
           'error',
@@ -638,6 +651,7 @@ export default class HLSHandler extends PassThrough {
 
     const delay = Math.max(0.5, targetDuration / 2) * 1000
     this.playlistTimer = setTimeout(() => this._playlistLoop(), delay)
+    this.playlistTimer.unref?.()
   }
 }
 

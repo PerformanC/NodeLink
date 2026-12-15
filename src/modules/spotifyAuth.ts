@@ -80,7 +80,8 @@ function decodeSecret(encoded: string): Buffer {
  * Falls back to hardcoded secret data when remote fetch fails.
  * @internal
  */
-async function ensureTotpSecrets(): Promise<void> {
+async function ensureTotpSecrets(signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted()
   const now = Date.now()
   if (currentTotpSecret && now - lastSecretFetchTime < SECRET_FETCH_INTERVAL) {
     return
@@ -88,8 +89,10 @@ async function ensureTotpSecrets(): Promise<void> {
 
   try {
     const res = await http1makeRequest(SECRETS_URL, {
-      headers: { Accept: 'application/json' }
+      headers: { Accept: 'application/json' },
+      signal
     })
+    signal?.throwIfAborted()
     if (res.statusCode !== 200 || !res.body) {
       throw new Error('Failed to fetch secrets')
     }
@@ -112,6 +115,7 @@ async function ensureTotpSecrets(): Promise<void> {
     currentTotpVersion = newestVersion
     lastSecretFetchTime = now
   } catch (e) {
+    signal?.throwIfAborted()
     logger(
       'warn',
       'SpotifyAuth',
@@ -138,7 +142,10 @@ async function ensureTotpSecrets(): Promise<void> {
  * @returns Server time in milliseconds or local timestamp fallback.
  * @internal
  */
-async function getServerTime(spDc?: string | null): Promise<number> {
+async function getServerTime(
+  spDc?: string | null,
+  signal?: AbortSignal
+): Promise<number> {
   try {
     const headers: Record<string, string> = { 'User-Agent': USER_AGENT_MOBILE }
     if (spDc) headers.Cookie = `sp_dc=${spDc}`
@@ -146,9 +153,11 @@ async function getServerTime(spDc?: string | null): Promise<number> {
     const res = await http1makeRequest(
       'https://open.spotify.com/api/server-time',
       {
-        headers
+        headers,
+        signal
       }
     )
+    signal?.throwIfAborted()
     if (res.statusCode !== 200 || !res.body) {
       throw new Error('Failed to get time')
     }
@@ -162,6 +171,7 @@ async function getServerTime(spDc?: string | null): Promise<number> {
       ? data.serverTime * 1000
       : Date.now()
   } catch {
+    signal?.throwIfAborted()
     return Date.now()
   }
 }
@@ -211,10 +221,11 @@ async function performTokenRequest(
   secret: string,
   version: string,
   spDc: string | null | undefined,
-  productType: string
+  productType: string,
+  signal?: AbortSignal
 ): Promise<SpotifyLocalTokenResponse> {
   const isWebPlayer = productType === 'web-player'
-  const serverTimeMs = await getServerTime(spDc)
+  const serverTimeMs = await getServerTime(spDc, signal)
 
   const totpLocal = generateTOTP(secret, serverTimeMs, 30)
   const totpServer = generateTOTP(secret, serverTimeMs, 900)
@@ -239,8 +250,10 @@ async function performTokenRequest(
 
   const res = await http1makeRequest(url.toString(), {
     method: 'GET',
-    headers
+    headers,
+    signal
   })
+  signal?.throwIfAborted()
 
   if (res.statusCode !== 200 || !res.body) {
     throw new Error(`Spotify Auth Error: ${res.statusCode}`)
@@ -260,8 +273,10 @@ async function performTokenRequest(
  */
 export async function getLocalToken(
   spDc?: string | null,
-  productType = 'mobile-web-player'
+  productType = 'mobile-web-player',
+  signal?: AbortSignal
 ): Promise<SpotifyLocalTokenResponse> {
+  signal?.throwIfAborted()
   try {
     const primarySecret = ENCODED_SECRETS[0]
     if (!primarySecret) throw new Error('Missing primary encoded secret')
@@ -273,10 +288,12 @@ export async function getLocalToken(
       nativeSecret,
       nativeVersion,
       spDc,
-      productType
+      productType,
+      signal
     )
   } catch {
-    await ensureTotpSecrets()
+    signal?.throwIfAborted()
+    await ensureTotpSecrets(signal)
 
     if (!currentTotpSecret) {
       throw new Error('No TOTP secret available')
@@ -286,7 +303,8 @@ export async function getLocalToken(
       currentTotpSecret,
       currentTotpVersion || '19',
       spDc,
-      productType
+      productType,
+      signal
     )
   }
 }
