@@ -212,7 +212,7 @@ export default class StatsManager {
         });
         this.promCpuSystemLoad = this.promRegister.gauge({
             name: 'nodelink_cpu_system_load',
-            help: 'System CPU load average'
+            help: 'System CPU utilization from 0 to 1'
         });
         this.promCpuNodelinkLoad = this.promRegister.gauge({
             name: 'nodelink_cpu_nodelink_load',

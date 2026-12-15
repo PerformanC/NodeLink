@@ -502,7 +502,7 @@ export interface ServerMemoryStats {
 export interface ServerCpuStats {
   /** Total CPU cores. */
   cores: number
-  /** System load average. */
+  /** System CPU utilization from 0 to 1. */
   systemLoad: number
   /** Average NodeLink CPU load. */
   nodelinkLoad: number

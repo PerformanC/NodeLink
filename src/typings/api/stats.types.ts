@@ -97,7 +97,7 @@ export interface MemoryStats {
 export interface CpuStats {
   /** CPU core count. */
   cores?: number
-  /** System load average. */
+  /** System CPU utilization from 0 to 1. */
   systemLoad?: number
   /** Average NodeLink CPU load. */
   nodelinkLoad?: number

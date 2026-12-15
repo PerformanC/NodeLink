@@ -1788,6 +1788,7 @@ function startTimers(hibernating = false): void {
   playerUpdateTimer = setInterval(() => {
     if (!process.connected) return
 
+    /* INFO: process.send serializes borrowed state before this timer yields. */
     const handoffSnapshots: unknown[] = []
     for (const player of players.values()) {
       if (player?.track && !player.isPaused && player.connection) {
@@ -1823,7 +1824,7 @@ function startTimers(hibernating = false): void {
 
       if (player && (player.track || player.voice)) {
         try {
-          handoffSnapshots.push(player.exportHandoffState())
+          handoffSnapshots.push(player.exportHandoffState('periodicIpc'))
         } catch {}
       }
     }

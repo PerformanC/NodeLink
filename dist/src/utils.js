@@ -651,6 +651,32 @@ function getProcessCpuLoad() {
     }
     return cpuSample.load;
 }
+let systemCpuSample;
+function getSystemCpuLoad(cpus) {
+    const now = process.hrtime.bigint();
+    const previous = systemCpuSample;
+    if (previous &&
+        previous.cores === cpus.length &&
+        now - previous.time < 1000000000n) {
+        return previous.load;
+    }
+    let busy = 0;
+    let idle = 0;
+    for (const { times } of cpus) {
+        busy += times.user + times.nice + times.sys + times.irq;
+        idle += times.idle;
+    }
+    let load = 0;
+    if (previous && previous.cores === cpus.length) {
+        const used = busy - previous.busy;
+        const free = idle - previous.idle;
+        if (used >= 0 && free >= 0 && used + free > 0) {
+            load = used / (used + free);
+        }
+    }
+    systemCpuSample = { time: now, cores: cpus.length, busy, idle, load };
+    return load;
+}
 /**
  * Builds a server stats snapshot for the API.
  *
@@ -727,11 +753,11 @@ function getStats(nodelink) {
         }
     }
     const uptime = Math.floor(process.uptime() * 1000);
-    const cores = os.cpus().length;
-    const load = os.loadavg()[0] ?? 0;
+    const cpus = os.cpus();
+    const cores = cpus.length;
     const cpu = {
         cores,
-        systemLoad: load,
+        systemLoad: getSystemCpuLoad(cpus),
         nodelinkLoad: aggregatedNodelinkLoad / Math.max(1, cores)
     };
     if (nodelink.routePlanner && nodelink.statsManager) {

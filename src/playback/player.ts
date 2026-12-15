@@ -4548,9 +4548,12 @@ export class Player {
   }
 
   /**
-   * Exports exact live playback, stream, and voice state for worker failover or gradual handoff.
+   * Exports live playback state for failover or gradual handoff.
+   * @public
+   * @param mode - Only periodic IPC may borrow voice and filters until synchronous serialization.
+   * @returns A detached snapshot by default, including track and plugin data.
    */
-  public exportHandoffState(): {
+  public exportHandoffState(mode?: 'periodicIpc'): {
     guildId: string
     sessionId: string
     userId: string
@@ -4573,8 +4576,9 @@ export class Player {
       capturedAt: Date.now(),
       isPaused: this.isPaused,
       volume: this.volumePercent,
-      filters: structuredClone(this.filters),
-      voice: structuredClone(this.voice),
+      filters:
+        mode === 'periodicIpc' ? this.filters : structuredClone(this.filters),
+      voice: mode === 'periodicIpc' ? this.voice : structuredClone(this.voice),
       contentLength: this.profilerStreamStats.totalBytes,
       downloadedBytes: this.profilerStreamStats.downloadedBytes
     }

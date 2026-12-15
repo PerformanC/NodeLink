@@ -187,11 +187,11 @@ export default class WorkerManager {
         this.nextStatelessWorkerIndex = 0;
         this.pendingRequests = new Map();
         this.streamRequests = new Map();
+        this.minWorkers = Math.max(1, config.cluster.minWorkers || 1);
         this.maxWorkers =
             config.cluster.workers === 0
-                ? os.cpus().length
+                ? Math.max(this.minWorkers, os.availableParallelism())
                 : Math.max(1, config.cluster.workers || 0);
-        this.minWorkers = Math.max(1, config.cluster?.minWorkers || 1);
         this.workerLoad = new Map();
         this.workerStats = new Map();
         this.idleWorkers = new Map();
@@ -216,7 +216,7 @@ export default class WorkerManager {
                 20,
             targetUtilization: config.cluster.scaling?.targetUtilization || 0.7,
             scaleUpThreshold: config.cluster.scaling?.scaleUpThreshold || 0.75,
-            scaleDownThreshold: config.cluster.scaling?.scaleDownThreshold || 0.3,
+            scaleDownThreshold: config.cluster.scaling?.scaleDownThreshold ?? 0.3,
             idleWorkerTimeoutMs: config.cluster.scaling?.idleWorkerTimeoutMs || 60000,
             checkIntervalMs: config.cluster.scaling?.checkIntervalMs || 5000,
             lagPenaltyLimit: config.cluster.scaling?.lagPenaltyLimit || 60,
@@ -411,7 +411,7 @@ export default class WorkerManager {
     _scaleWorkers() {
         let connected = 0;
         let totalPressure = 0;
-        let totalCost = 0;
+        let sustainedPressure = 0;
         const idleCandidates = [];
         for (const worker of this.workers) {
             if (!worker.isConnected())
@@ -421,7 +421,7 @@ export default class WorkerManager {
             const pressure = this._playbackPressure(stats);
             const cost = this._reportedCost(stats, pressure);
             totalPressure += pressure;
-            totalCost += cost;
+            sustainedPressure += worker.scalingPressure ?? stats?.playingPlayers ?? 0;
             if (cost === 0 && !this.workerToGuilds.get(worker.id)?.size) {
                 idleCandidates.push(worker.id);
             }
@@ -435,15 +435,20 @@ export default class WorkerManager {
           INFO: A new worker cannot take over existing idle connections. Count
             them for placement and retirement, but not for proactive scaling.
         */
-        const { idleWorkerTimeoutMs, maxPlayersPerWorker, scaleUpThreshold } = this.scalingConfig;
+        const { idleWorkerTimeoutMs, maxPlayersPerWorker, scaleUpThreshold, scaleDownThreshold } = this.scalingConfig;
         const threshold = maxPlayersPerWorker * scaleUpThreshold;
-        const averagePressure = totalPressure / connected;
-        if (averagePressure >= threshold && connected < this.maxWorkers) {
+        const averagePressure = sustainedPressure / connected;
+        if (averagePressure >= threshold &&
+            connected < this.maxWorkers &&
+            !idleCandidates.length) {
             logger('info', 'Cluster', `Scaling up: average playback pressure ${averagePressure.toFixed(2)} reached ${threshold.toFixed(2)}. Forking new worker.`);
             this.forkWorker();
             return;
         }
-        if (connected <= this.minWorkers || totalCost / connected >= 2)
+        if (connected <= this.minWorkers)
+            return;
+        const projectedPressure = totalPressure / (connected - 1);
+        if (projectedPressure >= maxPlayersPerWorker * scaleDownThreshold)
             return;
         const now = Date.now();
         for (const workerId of idleCandidates) {
@@ -452,6 +457,12 @@ export default class WorkerManager {
                 this.idleWorkers.set(workerId, now);
             }
             else if (now - idleTime > idleWorkerTimeoutMs) {
+                const onWorker = (request) => request.workerId === workerId;
+                if (this.streamRequests.values().some(onWorker) ||
+                    this.pendingRequests.values().some(onWorker)) {
+                    this.idleWorkers.delete(workerId);
+                    continue;
+                }
                 logger('info', 'Cluster', `Scaling down: Worker ${workerId} idle for > ${idleWorkerTimeoutMs}ms. Removing worker.`);
                 this.removeWorker(workerId);
                 break;
@@ -1090,8 +1101,15 @@ export default class WorkerManager {
     }
     _flushStatsUpdates() {
         for (const [workerId, stats] of this.statsUpdateBatch) {
-            if (!this.workerStats.has(workerId))
+            const worker = this.workersById.get(workerId);
+            if (!worker)
                 continue;
+            /* INFO: Playback counts immediately. CPU and lag penalties need two reports. */
+            const playing = stats.playingPlayers ?? 0;
+            const sustained = worker.scalingPressure === undefined
+                ? 0
+                : Math.min(this._playbackPressure(this.workerStats.get(workerId)), this._playbackPressure(stats));
+            worker.scalingPressure = Math.max(playing, sustained);
             const players = stats.players ?? 0;
             this.workerLoad.set(workerId, players);
             this.workerStats.set(workerId, stats);
@@ -1134,8 +1152,10 @@ export default class WorkerManager {
         let minPlacementCost = Number.POSITIVE_INFINITY;
         for (const worker of this.workers) {
             if (worker.isConnected()) {
-                const cost = this._reportedCost(this.workerStats.get(worker.id));
-                minCost = Math.min(minCost, cost);
+                const stats = this.workerStats.get(worker.id);
+                const cost = this._reportedCost(stats);
+                const demand = worker.scalingPressure ?? stats?.playingPlayers ?? 0;
+                minCost = Math.min(minCost, demand);
                 const placementCost = this._calculateWorkerCost(worker.id, cost);
                 if (placementCost < minPlacementCost) {
                     minPlacementCost = placementCost;

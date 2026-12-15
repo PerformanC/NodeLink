@@ -206,14 +206,28 @@ export class VolumeTransformer extends Transform {
             /* INFO: The Int16 delay line already holds integer samples in range. */
             const delay = this.lookaheadBuffer;
             let index = this.lookaheadIndex;
-            for (let i = 0; i < usableSamples; i++) {
-                const rawSample = view ? (view[i] ?? 0) : chunk.readInt16LE(i * 2);
-                const outputSample = delay[index] ?? 0;
-                delay[index] = this._applyLimiter(rawSample * gain);
-                if (++index === delay.length)
-                    index = 0;
-                outputView[i] = outputSample;
-                gain += gainStep;
+            /* INFO: At constant gain below the limiter, even -32768 cannot clip. */
+            if (view &&
+                gainStep === 0 &&
+                Math.abs(gain) * -INT16_MIN <= this._thresholdValue) {
+                for (let i = 0; i < usableSamples; i++) {
+                    const sample = view[i] ?? 0;
+                    outputView[i] = delay[index] ?? 0;
+                    delay[index] = sample * gain;
+                    if (++index === delay.length)
+                        index = 0;
+                }
+            }
+            else {
+                for (let i = 0; i < usableSamples; i++) {
+                    const rawSample = view ? (view[i] ?? 0) : chunk.readInt16LE(i * 2);
+                    const outputSample = delay[index] ?? 0;
+                    delay[index] = this._applyLimiter(rawSample * gain);
+                    if (++index === delay.length)
+                        index = 0;
+                    outputView[i] = outputSample;
+                    gain += gainStep;
+                }
             }
             this.lookaheadIndex = index;
             if (index === 0)

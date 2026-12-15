@@ -141,7 +141,7 @@ export type WorkerPlayer = {
   pause: (pause: boolean) => void
   play: (track: PlayPayload) => Promise<unknown>
   destroy: (disconnect?: boolean) => void
-  exportHandoffState: () => PlayerHandoffSnapshot
+  exportHandoffState: (mode?: 'periodicIpc') => PlayerHandoffSnapshot
 } & Record<string, unknown>
 
 /**
