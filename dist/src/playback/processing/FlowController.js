@@ -64,7 +64,7 @@ export class FlowController extends Transform {
             processingMode === 'protected' ? PROTECTED_FRAME_SIZE : FRAME_SIZE;
         this.float32Mixer =
             processingMode === 'protected' ? new Float32AudioMixer() : null;
-        this.pendingBuffer = Buffer.allocUnsafe(this.frameSize);
+        this.pendingBuffer = EMPTY_BUFFER;
         this.pendingLength = 0;
     }
     _applyStages(input) {
@@ -209,7 +209,7 @@ export class FlowController extends Transform {
             if (this.pendingLength === this.frameSize) {
                 /* INFO: Downstream may keep the assembled frame while more input arrives. */
                 const frame = this.pendingBuffer;
-                this.pendingBuffer = Buffer.allocUnsafe(this.frameSize);
+                this.pendingBuffer = EMPTY_BUFFER;
                 this.pendingLength = 0;
                 this._processFrame(frame);
             }
@@ -222,6 +222,8 @@ export class FlowController extends Transform {
         }
         if (end < chunk.length) {
             this.pendingLength = chunk.length - end;
+            /* INFO: A partial frame can outlive the shared buffer pool. */
+            this.pendingBuffer = Buffer.allocUnsafeSlow(this.frameSize);
             chunk.copy(this.pendingBuffer, 0, end);
         }
         callback();
