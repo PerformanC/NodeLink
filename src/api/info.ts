@@ -227,6 +227,26 @@ interface InfoResponse {
   sourceHealth?: {
     enabled: boolean
   }
+
+  /**
+   * Native audio processing capabilities exposed by this server.
+   */
+  audioFeatures?: {
+    crossfade: {
+      supported: boolean
+      curves: string[]
+      minDurationMs: number
+      maxDurationMs: number
+      defaultDurationMs: number
+    }
+    tape: {
+      supported: boolean
+      curves: string[]
+      minDurationMs: number
+      maxDurationMs: number
+      defaultDurationMs: number
+    }
+  }
 }
 
 /**
@@ -364,6 +384,28 @@ async function buildInfoResponse(
     plugins: getPlugins(nodelink.pluginManager),
     sourceHealth: {
       enabled: Boolean(nodelink.sourceHealthManager?.isEnabled)
+    },
+    audioFeatures: {
+      crossfade: {
+        supported: true,
+        curves: [
+          'linear',
+          'exponential',
+          'logarithmic',
+          's-curve',
+          'sinusoidal'
+        ],
+        minDurationMs: 3000,
+        maxDurationMs: 10000,
+        defaultDurationMs: 5000
+      },
+      tape: {
+        supported: true,
+        curves: ['linear', 'exponential', 's-curve', 'quadratic'],
+        minDurationMs: 100,
+        maxDurationMs: 5000,
+        defaultDurationMs: 500
+      }
     }
   }
 }

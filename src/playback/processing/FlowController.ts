@@ -143,7 +143,8 @@ export class FlowController extends Transform {
   }
 
   private _processFrame(frame: Buffer): void {
-    this.push(this._applyStages(frame))
+    const output = this._applyStages(frame)
+    if (output.length > 0) this.push(output)
   }
 
   private _mixProtected(output: Buffer): Buffer {
@@ -217,6 +218,14 @@ export class FlowController extends Transform {
 
   public checkTapeRampCompleted(): boolean {
     return this.tape?.checkRampCompleted() ?? false
+  }
+
+  public getTapeRate(): number {
+    return this.tape?.getRate() ?? 1.0
+  }
+
+  public getTapeLagMs(): number {
+    return this.tape?.getLagMs?.() ?? 0
   }
 
   public checkScratchEffectCompleted(): boolean {
@@ -306,13 +315,44 @@ export class FlowController extends Transform {
       if (remaining.length > 0) this.push(remaining)
     }
 
-    if (this.scratch?.isActive() || this.tape?.isActive()) {
+    if (this.tape?.isActive()) {
+      const drained =
+        this.processingMode === 'protected'
+          ? (this.tape.flushFloat32?.() ?? EMPTY_BUFFER)
+          : this.tape.flush()
+      if (drained.length > 0) {
+        let out = drained
+        if (this.processingMode === 'protected') {
+          if (this.scratch) {
+            const fn = (this.scratch as unknown as Float32Processor)
+              .processFloat32
+            if (fn) out = fn.call(this.scratch, out)
+          }
+          const volumeFloat = (this.volume as unknown as Float32Processor)
+            .processFloat32
+          if (volumeFloat) out = volumeFloat.call(this.volume, out)
+          if (this.fade) {
+            const fadeFloat = (this.fade as unknown as Float32Processor)
+              .processFloat32
+            if (fadeFloat) out = fadeFloat.call(this.fade, out)
+          }
+          out = this._mixProtected(out)
+        } else {
+          if (this.scratch) out = this.scratch.process(out)
+          out = this.volume.process(out)
+          if (this.fade) out = this.fade.process(out)
+        }
+        const remainder =
+          out.length % (this.processingMode === 'protected' ? 8 : 4)
+        if (remainder > 0) out = out.subarray(0, out.length - remainder)
+        if (out.length > 0) this.push(out)
+      }
+    }
+
+    if (this.scratch?.isActive()) {
       const silence = Buffer.alloc(this.frameSize, 0)
       let drainLimit = 500
-      while (
-        (this.scratch?.isActive() || this.tape?.isActive()) &&
-        drainLimit-- > 0
-      ) {
+      while (this.scratch?.isActive() && drainLimit-- > 0) {
         this._processFrame(silence)
       }
     }
@@ -325,6 +365,9 @@ export class FlowController extends Transform {
     cb: (error?: Error | null) => void
   ): void {
     this.pendingBuffer = null
+    this.tape?.destroy()
+    this.scratch?.destroy()
+    this.fade?.destroy()
     cb(null)
   }
 }

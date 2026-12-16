@@ -139,6 +139,8 @@ declare module '@performanc/voice' {
     tapeTo?(durationMs: number, type: 'start' | 'stop', curve?: string): void
     scratchTo?(durationMs: number, style: string): void
     checkTapeRampCompleted?(): boolean
+    getTapeRate?(): number
+    getTapeLagMs?(): number
     checkScratchEffectCompleted?(): boolean
     getEffectiveRate?(): number
     setLoudnessNormalizer?(enabled: boolean): void

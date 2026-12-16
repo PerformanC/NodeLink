@@ -1465,6 +1465,11 @@ export interface NodelinkConfig {
         minBufferMs: number
         bufferMs: number
       }
+      tape?: {
+        enabled: boolean
+        duration: number
+        curve: string
+      }
     }
     voiceReceive: VoiceReceiveConfig
     mix: {

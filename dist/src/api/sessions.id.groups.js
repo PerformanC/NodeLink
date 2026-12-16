@@ -122,6 +122,72 @@ function sanitizeFadingConfig(raw) {
     }
     return safe;
 }
+const CROSSFADE_CURVES = new Set([
+    'linear',
+    'exponential',
+    'logarithmic',
+    's-curve',
+    'sine',
+    'sinusoidal'
+]);
+const TAPE_CURVES = new Set([
+    'linear',
+    'exponential',
+    's-curve',
+    'quadratic',
+    'sine',
+    'sinusoidal'
+]);
+function sanitizeCrossfadeConfig(raw) {
+    if (!isObjectRecord(raw))
+        return { enabled: false };
+    const enabled = raw.enabled === true;
+    const duration = Number(raw.duration);
+    const minBufferMs = Number(raw.minBufferMs);
+    const bufferMs = Number(raw.bufferMs);
+    const curve = raw.curve;
+    const mode = raw.mode === 'stream'
+        ? 'stream'
+        : raw.mode === 'smart'
+            ? 'smart'
+            : 'preload';
+    return {
+        enabled,
+        duration: Number.isFinite(duration) && duration > 0
+            ? mode === 'smart'
+                ? Math.max(0, Math.min(30000, Math.round(duration)))
+                : Math.max(3000, Math.min(10000, Math.round(duration)))
+            : enabled
+                ? 5000
+                : 0,
+        curve: typeof curve === 'string' && CROSSFADE_CURVES.has(curve)
+            ? curve
+            : 'sinusoidal',
+        mode,
+        minBufferMs: Number.isFinite(minBufferMs)
+            ? Math.max(20, Math.min(30000, Math.round(minBufferMs)))
+            : 250,
+        bufferMs: Number.isFinite(bufferMs)
+            ? Math.max(0, Math.min(30000, Math.round(bufferMs)))
+            : 0
+    };
+}
+function sanitizeTapeConfig(raw) {
+    if (!isObjectRecord(raw))
+        return { enabled: false };
+    const enabled = raw.enabled === true;
+    const duration = Number(raw.duration);
+    const curve = raw.curve;
+    return {
+        enabled,
+        duration: Number.isFinite(duration) && duration > 0
+            ? Math.max(100, Math.min(5000, Math.round(duration)))
+            : 500,
+        curve: typeof curve === 'string' && TAPE_CURVES.has(curve)
+            ? curve
+            : 's-curve'
+    };
+}
 function getGroupCreatePayload(body) {
     if (!isObjectRecord(body))
         return null;
@@ -220,6 +286,20 @@ function getGroupPatchPayload(body) {
             return null;
         result.fading = payload.fading;
     }
+    if (payload.crossfade !== undefined) {
+        if (!payload.crossfade ||
+            typeof payload.crossfade !== 'object' ||
+            Array.isArray(payload.crossfade))
+            return null;
+        result.crossfade = payload.crossfade;
+    }
+    if (payload.tape !== undefined) {
+        if (!payload.tape ||
+            typeof payload.tape !== 'object' ||
+            Array.isArray(payload.tape))
+            return null;
+        result.tape = payload.tape;
+    }
     if (payload.loudnessNormalizer !== undefined) {
         if (typeof payload.loudnessNormalizer !== 'boolean')
             return null;
@@ -286,6 +366,12 @@ async function applyGroupPatch(runtime, session, groupId, payload) {
             }
             if (payload.fading !== undefined) {
                 await session.players.setFading(guildId, sanitizeFadingConfig(payload.fading));
+            }
+            if (payload.crossfade !== undefined) {
+                await session.players.setCrossfade(guildId, sanitizeCrossfadeConfig(payload.crossfade));
+            }
+            if (payload.tape !== undefined) {
+                await session.players.setTape(guildId, sanitizeTapeConfig(payload.tape));
             }
             if (payload.loudnessNormalizer !== undefined) {
                 await session.players.setLoudnessNormalizer(guildId, payload.loudnessNormalizer);

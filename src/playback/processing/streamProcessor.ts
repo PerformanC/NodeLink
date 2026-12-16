@@ -770,6 +770,9 @@ class BaseAudioResource {
       Transform & {
         canStop?: boolean
         checkTapeRampCompleted?: () => boolean
+        getTapeRate?: () => number
+        getTapeLagMs?: () => number
+        hasCrossfade?: () => boolean
         scratchTo?: (
           durationMs: number,
           style: import('../../typings/playback/processing.types.ts').ScratchStyle
@@ -798,6 +801,9 @@ class BaseAudioResource {
     voiceStream.setFilters ??= (filters: FiltersState) =>
       this.setFilters(filters)
     voiceStream.checkTapeRampCompleted ??= () => this.checkTapeRampCompleted()
+    voiceStream.getTapeRate ??= () => this.getTapeRate()
+    voiceStream.getTapeLagMs ??= () => this.getTapeLagMs()
+    voiceStream.hasCrossfade ??= () => this.hasCrossfade()
     voiceStream.scratchTo ??= (
       durationMs: number,
       style: import('../../typings/playback/processing.types.ts').ScratchStyle
@@ -960,6 +966,20 @@ class BaseAudioResource {
     return false
   }
 
+  getTapeRate(): number {
+    return 1.0
+  }
+
+  getTapeLagMs(): number {
+    return 0
+  }
+
+  hasCrossfade(): boolean {
+    return Boolean(
+      this.pipes?.some((pipe) => pipe instanceof CrossfadeController)
+    )
+  }
+
   scratchTo(
     _durationMs: number,
     _style: import('../../typings/playback/processing.types.ts').ScratchStyle
@@ -987,12 +1007,15 @@ class BaseAudioResource {
   startCrossfade(
     durationMs?: number,
     curve?: string,
-    availableMs?: number
+    availableMs?: number,
+    mode?: import('../../typings/playback/player.types.ts').CrossfadeMode
   ): boolean {
     const controller = this.pipes?.find(
       (pipe) => pipe instanceof CrossfadeController
     ) as CrossfadeController | undefined
-    return controller?.startCrossfade(durationMs, curve, availableMs) ?? false
+    return (
+      controller?.startCrossfade(durationMs, curve, availableMs, mode) ?? false
+    )
   }
 
   clearCrossfade(): void {
@@ -1031,7 +1054,16 @@ class BaseAudioResource {
     const crossfadeController = this.pipes.find(
       (pipe) => pipe instanceof CrossfadeController
     ) as CrossfadeController | undefined
-    if (crossfadeController?.getState().isBridging) return false
+    if (crossfadeController) {
+      const state = crossfadeController.getState()
+      if (state.isBridging || state.active || state.bufferedMs > 0) {
+        return false
+      }
+    }
+    if (this.stream) {
+      if (this.stream.readableEnded) return true
+      if (this.stream.readableLength > 0) return false
+    }
     for (const pipe of this.pipes) {
       if (
         (pipe as unknown as { isFinished?: boolean }).isFinished ||
@@ -3059,6 +3091,31 @@ class StreamAudioResource extends BaseAudioResource {
       (p) => p instanceof FlowController
     ) as FlowController | undefined
     return flowController?.checkTapeRampCompleted() ?? false
+  }
+
+  override getTapeRate(): number {
+    if (this.opusPassthrough) return this.opusPassthrough.getTapeRate()
+    if (!this.pipes) return 1.0
+
+    const flowController = this.pipes.find(
+      (p) => p instanceof FlowController
+    ) as FlowController | undefined
+    return flowController?.getTapeRate() ?? 1.0
+  }
+
+  override getTapeLagMs(): number {
+    if (this.opusPassthrough) return this.opusPassthrough.getTapeLagMs()
+    if (!this.pipes) return 0
+
+    const flowController = this.pipes.find(
+      (p) => p instanceof FlowController
+    ) as FlowController | undefined
+    return flowController?.getTapeLagMs() ?? 0
+  }
+
+  override hasCrossfade(): boolean {
+    if (this.opusPassthrough) return this.opusPassthrough.hasCrossfade()
+    return super.hasCrossfade()
   }
 
   override checkScratchEffectCompleted(): boolean {

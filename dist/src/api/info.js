@@ -113,6 +113,28 @@ async function buildInfoResponse(nodelink) {
         plugins: getPlugins(nodelink.pluginManager),
         sourceHealth: {
             enabled: Boolean(nodelink.sourceHealthManager?.isEnabled)
+        },
+        audioFeatures: {
+            crossfade: {
+                supported: true,
+                curves: [
+                    'linear',
+                    'exponential',
+                    'logarithmic',
+                    's-curve',
+                    'sinusoidal'
+                ],
+                minDurationMs: 3000,
+                maxDurationMs: 10000,
+                defaultDurationMs: 5000
+            },
+            tape: {
+                supported: true,
+                curves: ['linear', 'exponential', 's-curve', 'quadratic'],
+                minDurationMs: 100,
+                maxDurationMs: 5000,
+                defaultDurationMs: 500
+            }
         }
     };
 }

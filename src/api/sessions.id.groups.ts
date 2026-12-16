@@ -9,14 +9,20 @@ import type {
 import type { Session } from '../typings/index.types.ts'
 import type { GroupStateJSON } from '../typings/playback/group.types.ts'
 import type {
+  CrossfadeConfig,
   FadingConfig,
   FiltersState,
   PlayerStateJSON,
   PlayerTrack,
   PlayerVoiceState,
   PlayPayload,
+  TapeConfig,
   TrackInfoExtended
 } from '../typings/playback/player.types.ts'
+import type {
+  FadeCurve,
+  TapeCurve
+} from '../typings/playback/processing.types.ts'
 import type { EncodedTrackPayload } from '../typings/utils.types.ts'
 import { decodeTrack, logger, sendErrorResponse } from '../utils.ts'
 
@@ -70,6 +76,12 @@ interface GroupPatchPayload {
   /** Fading configuration. */
   fading?: ApiRequest['body']
 
+  /** Crossfade configuration. */
+  crossfade?: ApiRequest['body']
+
+  /** Tape spin-down/spin-up configuration. */
+  tape?: ApiRequest['body']
+
   /** Loudness normalizer toggle. */
   loudnessNormalizer?: boolean
 
@@ -115,6 +127,14 @@ interface GroupsRoutePlayerManager {
   setFading: (
     guildId: string,
     fadingConfig?: FadingConfig
+  ) => Promise<boolean | object>
+  setCrossfade: (
+    guildId: string,
+    crossfadeConfig?: CrossfadeConfig
+  ) => Promise<boolean | object>
+  setTape: (
+    guildId: string,
+    tapeConfig?: TapeConfig
   ) => Promise<boolean | object>
   setLoudnessNormalizer: (
     guildId: string,
@@ -349,6 +369,79 @@ function sanitizeFadingConfig(raw: ApiRequest['body']): FadingConfig {
   return safe
 }
 
+const CROSSFADE_CURVES = new Set<FadeCurve>([
+  'linear',
+  'exponential',
+  'logarithmic',
+  's-curve',
+  'sine',
+  'sinusoidal'
+])
+
+const TAPE_CURVES = new Set<TapeCurve>([
+  'linear',
+  'exponential',
+  's-curve',
+  'quadratic',
+  'sine',
+  'sinusoidal'
+])
+
+function sanitizeCrossfadeConfig(raw: ApiRequest['body']): CrossfadeConfig {
+  if (!isObjectRecord(raw)) return { enabled: false }
+  const enabled = raw.enabled === true
+  const duration = Number(raw.duration)
+  const minBufferMs = Number(raw.minBufferMs)
+  const bufferMs = Number(raw.bufferMs)
+  const curve = raw.curve
+  const mode =
+    raw.mode === 'stream'
+      ? 'stream'
+      : raw.mode === 'smart'
+        ? 'smart'
+        : 'preload'
+  return {
+    enabled,
+    duration:
+      Number.isFinite(duration) && duration > 0
+        ? mode === 'smart'
+          ? Math.max(0, Math.min(30000, Math.round(duration)))
+          : Math.max(3000, Math.min(10000, Math.round(duration)))
+        : enabled
+          ? 5000
+          : 0,
+    curve:
+      typeof curve === 'string' && CROSSFADE_CURVES.has(curve as FadeCurve)
+        ? (curve as FadeCurve)
+        : 'sinusoidal',
+    mode,
+    minBufferMs: Number.isFinite(minBufferMs)
+      ? Math.max(20, Math.min(30000, Math.round(minBufferMs)))
+      : 250,
+    bufferMs: Number.isFinite(bufferMs)
+      ? Math.max(0, Math.min(30000, Math.round(bufferMs)))
+      : 0
+  }
+}
+
+function sanitizeTapeConfig(raw: ApiRequest['body']): TapeConfig {
+  if (!isObjectRecord(raw)) return { enabled: false }
+  const enabled = raw.enabled === true
+  const duration = Number(raw.duration)
+  const curve = raw.curve
+  return {
+    enabled,
+    duration:
+      Number.isFinite(duration) && duration > 0
+        ? Math.max(100, Math.min(5000, Math.round(duration)))
+        : 500,
+    curve:
+      typeof curve === 'string' && TAPE_CURVES.has(curve as TapeCurve)
+        ? (curve as TapeCurve)
+        : 's-curve'
+  }
+}
+
 function getGroupCreatePayload(
   body: ApiRequest['body']
 ): GroupCreatePayload | null {
@@ -466,6 +559,26 @@ function getGroupPatchPayload(
     result.fading = payload.fading
   }
 
+  if (payload.crossfade !== undefined) {
+    if (
+      !payload.crossfade ||
+      typeof payload.crossfade !== 'object' ||
+      Array.isArray(payload.crossfade)
+    )
+      return null
+    result.crossfade = payload.crossfade
+  }
+
+  if (payload.tape !== undefined) {
+    if (
+      !payload.tape ||
+      typeof payload.tape !== 'object' ||
+      Array.isArray(payload.tape)
+    )
+      return null
+    result.tape = payload.tape
+  }
+
   if (payload.loudnessNormalizer !== undefined) {
     if (typeof payload.loudnessNormalizer !== 'boolean') return null
     result.loudnessNormalizer = payload.loudnessNormalizer
@@ -557,6 +670,17 @@ async function applyGroupPatch(
           guildId,
           sanitizeFadingConfig(payload.fading)
         )
+      }
+
+      if (payload.crossfade !== undefined) {
+        await session.players.setCrossfade(
+          guildId,
+          sanitizeCrossfadeConfig(payload.crossfade)
+        )
+      }
+
+      if (payload.tape !== undefined) {
+        await session.players.setTape(guildId, sanitizeTapeConfig(payload.tape))
       }
 
       if (payload.loudnessNormalizer !== undefined) {

@@ -1685,7 +1685,7 @@ async function processQueue(queueKey) {
                     result = { restored: false, reason: 'Missing snapshot payload' };
                     break;
                 }
-                const { guildId, sessionId, userId, track, position, isPaused, volume, filters, voice } = snapshot;
+                const { guildId, sessionId, userId, track, position, isPaused, volume, filters, fading, crossfade, tape, voice } = snapshot;
                 const playerKey = `${sessionId}:${guildId}`;
                 logger('info', 'Worker', `Restoring player for guild ${guildId} (session: ${sessionId}) (position: ${position}ms, paused: ${isPaused})`);
                 const PlayerClass = await getPlayerClass();
@@ -1700,6 +1700,12 @@ async function processQueue(queueKey) {
                     player.updateVoice(voice);
                 if (volume)
                     player.volume(volume);
+                if (fading)
+                    player.setFading?.(fading);
+                if (crossfade)
+                    player.setCrossfade?.(crossfade);
+                if (tape)
+                    player.setTape?.(tape);
                 if (filters && Object.keys(filters).length > 0)
                     player.setFilters(filters);
                 if (track) {

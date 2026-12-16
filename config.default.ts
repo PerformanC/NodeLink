@@ -425,11 +425,16 @@ export const config: NodelinkConfig = {
       },
       crossfade: {
         enabled: false,
-        duration: 0,
+        duration: 5000,
         curve: 'sinusoidal',
         mode: 'preload',
         minBufferMs: 250,
         bufferMs: 0
+      },
+      tape: {
+        enabled: false,
+        duration: 500,
+        curve: 's-curve'
       }
     },
     voiceReceive: {

@@ -215,6 +215,18 @@ export class OpusPassthroughTransform extends Transform {
     return this.pcmChain?.flowController.checkTapeRampCompleted() ?? false
   }
 
+  getTapeRate(): number {
+    return this.pcmChain?.flowController.getTapeRate() ?? 1.0
+  }
+
+  getTapeLagMs(): number {
+    return this.pcmChain?.flowController.getTapeLagMs() ?? 0
+  }
+
+  hasCrossfade(): boolean {
+    return false
+  }
+
   checkScratchEffectCompleted(): boolean {
     return this.pcmChain?.flowController.checkScratchEffectCompleted() ?? false
   }

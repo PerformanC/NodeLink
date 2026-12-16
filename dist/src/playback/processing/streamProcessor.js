@@ -566,6 +566,9 @@ class BaseAudioResource {
         voiceStream.setVolume ??= (volume) => this.setVolume(volume);
         voiceStream.setFilters ??= (filters) => this.setFilters(filters);
         voiceStream.checkTapeRampCompleted ??= () => this.checkTapeRampCompleted();
+        voiceStream.getTapeRate ??= () => this.getTapeRate();
+        voiceStream.getTapeLagMs ??= () => this.getTapeLagMs();
+        voiceStream.hasCrossfade ??= () => this.hasCrossfade();
         voiceStream.scratchTo ??= (durationMs, style) => this.scratchTo(durationMs, style);
         voiceStream.checkScratchEffectCompleted ??= () => this.checkScratchEffectCompleted();
         voiceStream.getEffectiveRate ??= () => this.getEffectiveRate();
@@ -673,6 +676,15 @@ class BaseAudioResource {
     checkTapeRampCompleted() {
         return false;
     }
+    getTapeRate() {
+        return 1.0;
+    }
+    getTapeLagMs() {
+        return 0;
+    }
+    hasCrossfade() {
+        return Boolean(this.pipes?.some((pipe) => pipe instanceof CrossfadeController));
+    }
     scratchTo(_durationMs, _style) { }
     checkScratchEffectCompleted() {
         return false;
@@ -683,9 +695,9 @@ class BaseAudioResource {
         const controller = this.pipes?.find((pipe) => pipe instanceof CrossfadeController);
         return controller?.prepareNextStream(stream, options, onComplete) ?? false;
     }
-    startCrossfade(durationMs, curve, availableMs) {
+    startCrossfade(durationMs, curve, availableMs, mode) {
         const controller = this.pipes?.find((pipe) => pipe instanceof CrossfadeController);
-        return controller?.startCrossfade(durationMs, curve, availableMs) ?? false;
+        return (controller?.startCrossfade(durationMs, curve, availableMs, mode) ?? false);
     }
     clearCrossfade() {
         const controller = this.pipes?.find((pipe) => pipe instanceof CrossfadeController);
@@ -707,8 +719,18 @@ class BaseAudioResource {
         if (this._destroyed || !this.pipes)
             return true;
         const crossfadeController = this.pipes.find((pipe) => pipe instanceof CrossfadeController);
-        if (crossfadeController?.getState().isBridging)
-            return false;
+        if (crossfadeController) {
+            const state = crossfadeController.getState();
+            if (state.isBridging || state.active || state.bufferedMs > 0) {
+                return false;
+            }
+        }
+        if (this.stream) {
+            if (this.stream.readableEnded)
+                return true;
+            if (this.stream.readableLength > 0)
+                return false;
+        }
         for (const pipe of this.pipes) {
             if (pipe.isFinished ||
                 pipe.readableEnded) {
@@ -2328,6 +2350,27 @@ class StreamAudioResource extends BaseAudioResource {
             return false;
         const flowController = this.pipes.find((p) => p instanceof FlowController);
         return flowController?.checkTapeRampCompleted() ?? false;
+    }
+    getTapeRate() {
+        if (this.opusPassthrough)
+            return this.opusPassthrough.getTapeRate();
+        if (!this.pipes)
+            return 1.0;
+        const flowController = this.pipes.find((p) => p instanceof FlowController);
+        return flowController?.getTapeRate() ?? 1.0;
+    }
+    getTapeLagMs() {
+        if (this.opusPassthrough)
+            return this.opusPassthrough.getTapeLagMs();
+        if (!this.pipes)
+            return 0;
+        const flowController = this.pipes.find((p) => p instanceof FlowController);
+        return flowController?.getTapeLagMs() ?? 0;
+    }
+    hasCrossfade() {
+        if (this.opusPassthrough)
+            return this.opusPassthrough.hasCrossfade();
+        return super.hasCrossfade();
     }
     checkScratchEffectCompleted() {
         if (this.opusPassthrough)

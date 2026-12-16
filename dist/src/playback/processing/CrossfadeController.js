@@ -89,6 +89,7 @@ export class CrossfadeController extends Transform {
     starvationStartedAt = 0;
     destroyedController = false;
     bridgeLifecycleActive = false;
+    smartAnalysisEnabled = false;
     constructor(sampleFormat = 's16le') {
         super();
         this.float32 = sampleFormat === 'f32le';
@@ -118,6 +119,7 @@ export class CrossfadeController extends Transform {
         const minBufferMs = Math.max(FRAME_DURATION_MS, Math.min(2000, Math.round(options.minBufferMs ?? 2000)));
         const bufferMs = Math.max(minBufferMs, Math.round(options.bufferMs ?? Math.max(durationMs, MUSICAL_ANALYSIS_MS)));
         this.defaultDurationMs = durationMs;
+        this.smartAnalysisEnabled = options.mode === 'smart';
         this.minBufferBytes = this._alignBytes(minBufferMs * this.bytesPerMs);
         this.analysisReadyBytes = this._alignBytes(Math.min(bufferMs, MUSICAL_ANALYSIS_MS) * this.bytesPerMs);
         this.next = this._createBufferedStream(stream, this._alignBytes(bufferMs * this.bytesPerMs), onComplete, options.getOutgoingTailRms, options.getOutgoingProfile, options.getIncomingProfile, options.outgoingTrackId, options.incomingTrackId);
@@ -127,20 +129,84 @@ export class CrossfadeController extends Transform {
     /**
      * Initiates the prepared musical crossfade transition between playing and queued audio.
      *
-     * Coordinates temporal point selection, dual-metric stability checks, and DSP effects initialization.
+     * Coordinates temporal point selection, dual-metric stability checks, and DSP effects initialization
+     * when running in `smart` mode, or starts an immediate deterministic overlap otherwise.
      *
      * @param durationMs Optional duration override in milliseconds.
      * @param curve Optional crossfade gain curve override.
      * @param availableMs Maximum PCM audio buffer available before the current track reaches end-of-file.
-     * @returns True if the transition was armed and initialized successfully; false otherwise.
+     * @param mode Crossfade mode (`preload`, `stream`, or `smart`).
+     * @returns True if the transition was armed or initialized successfully; false otherwise.
      *
      * @license GPL-3.0-or-later
      * @see GNU General Public License v3
      */
-    startCrossfade(durationMs, curve, availableMs) {
+    startCrossfade(durationMs, curve, availableMs, mode = 'preload') {
         if (!this.next || this.transition || this.armed || !this.isReady()) {
             return false;
         }
+        if (mode !== 'smart') {
+            const requestedDurationMs = Math.max(1, Math.round(durationMs ?? this.defaultDurationMs));
+            const effectiveDurationMs = availableMs !== undefined &&
+                Number.isFinite(availableMs) &&
+                availableMs > 0
+                ? Math.max(1, Math.min(requestedDurationMs, Math.round(availableMs)))
+                : requestedDurationMs;
+            const durationFrames = Math.max(1, Math.round((effectiveDurationMs / 1000) * SAMPLE_RATE));
+            this.transitionId = '';
+            this.activePlan = null;
+            this.planFrozen = true;
+            this.reclassificationCount = 0;
+            this.transition = {
+                durationFrames,
+                elapsedFrames: 0,
+                incomingFrames: 0,
+                incomingStarvedFrames: 0,
+                curve: this._resolveCurve(curve),
+                strategy: 'mix',
+                bassSwap: false,
+                echoTail: false,
+                sidechain: false,
+                tiltSmoothing: false,
+                hpfSweep: false,
+                tapeStop: false,
+                washoutDelay: false,
+                spinback: false,
+                stutterBuild: false,
+                stereoMorph: false,
+                energyLift: false,
+                energyDrop: false,
+                multiBand: false,
+                lpfSweep: false,
+                onComplete: this.next.onComplete,
+                incomingGainStart: 1.0,
+                crossover: {
+                    outgoingBassLeft: 0,
+                    outgoingBassRight: 0,
+                    outgoingLowMidLeft: 0,
+                    outgoingLowMidRight: 0,
+                    outgoingSweepLeft: 0,
+                    outgoingSweepRight: 0,
+                    incomingBassLeft: 0,
+                    incomingBassRight: 0,
+                    incomingLowMidLeft: 0,
+                    incomingLowMidRight: 0,
+                    incomingTiltLeft: 0,
+                    incomingTiltRight: 0,
+                    prevIncomingBass: 0,
+                    sidechainEnvelope: 0,
+                    mixLimiterGain: 1,
+                    reverb: createReverbTailState()
+                },
+                handoff: 0.5,
+                bed: 0.5,
+                midDuckDb: 0
+            };
+            this.emit('transitionStart');
+            this._resumeTarget(this.next);
+            return true;
+        }
+        this.smartAnalysisEnabled = true;
         const transitionId = `tm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
         this.transitionId = transitionId;
         this.planFrozen = false;
@@ -228,6 +294,7 @@ export class CrossfadeController extends Transform {
             energyLift: plan.effects.energyLift,
             energyDrop: plan.effects.energyDrop,
             multiBand: plan.effects.multiBand,
+            lpfSweep: plan.effects.lpfSweep || (!plan.effects.bassSwap && strategy === 'mix'),
             earlyBeatMatch: (tempo?.compatible ?? false) &&
                 Math.min(mainProfile.confidence, nextProfile.confidence) >= 0.4,
             tempoState: (tempo?.compatible ?? false) &&
@@ -294,9 +361,11 @@ export class CrossfadeController extends Transform {
     }
     /** Returns whether the minimum next-track PCM is buffered. */
     isReady() {
+        const requiredBytes = this.smartAnalysisEnabled
+            ? Math.max(this.minBufferBytes, this.analysisReadyBytes)
+            : this.minBufferBytes;
         return (!!this.next &&
-            (this.next.length >=
-                Math.max(this.minBufferBytes, this.analysisReadyBytes) ||
+            (this.next.length >= requiredBytes ||
                 (this.next.ended && this.next.length > 0)));
     }
     /** Returns current crossfade and bridge state. */
@@ -326,6 +395,7 @@ export class CrossfadeController extends Transform {
         this.defaultDurationMs = 0;
         this.minBufferBytes = 0;
         this.analysisReadyBytes = 0;
+        this.smartAnalysisEnabled = false;
     }
     _read(size) {
         this.waitingForRead = false;
@@ -334,6 +404,16 @@ export class CrossfadeController extends Transform {
         super._read(size);
     }
     _transform(chunk, _encoding, callback) {
+        if (!this.next &&
+            !this.bridge &&
+            !this.armed &&
+            !this.transition &&
+            !this.mainPending?.length &&
+            !this.smartAnalysisEnabled) {
+            this.push(chunk);
+            callback();
+            return;
+        }
         const data = this._alignMainChunk(chunk);
         if (data.length === 0) {
             callback();
@@ -341,8 +421,9 @@ export class CrossfadeController extends Transform {
         }
         for (let offset = 0; offset < data.length; offset += this.frameSize) {
             const frame = data.subarray(offset, Math.min(data.length, offset + this.frameSize));
-            if (!this.bridge)
+            if (!this.bridge && this.smartAnalysisEnabled) {
                 this._pushAnalyzer(this.mainAnalyzer, frame);
+            }
             if (this.armed && this.next) {
                 this._advanceArmed(frame.length / this.bytesPerFrame);
             }
@@ -367,7 +448,7 @@ export class CrossfadeController extends Transform {
         }
         if (!this.bridge && this.next) {
             if (!this.transition && !this.armed && this.isReady()) {
-                this.startCrossfade();
+                this.startCrossfade(undefined, undefined, undefined, this.smartAnalysisEnabled ? 'smart' : 'preload');
             }
             if (this.armed)
                 this._promoteArmedGapless('outgoing source ended');
@@ -402,6 +483,7 @@ export class CrossfadeController extends Transform {
         this.bridge = null;
         this.transition = null;
         this.armed = null;
+        this.activePlan = null;
         this.mainPending = null;
         callback(error);
     }
@@ -468,7 +550,9 @@ export class CrossfadeController extends Transform {
             const hasPreAnalysis = Boolean(target.getIncomingProfile?.() ||
                 (target.incomingTrackId &&
                     AutoMixCacheManager.getInstance().hasProfile(target.incomingTrackId)));
-            if (!hasPreAnalysis && target.length <= this.analysisReadyBytes) {
+            if (this.smartAnalysisEnabled &&
+                !hasPreAnalysis &&
+                target.length <= this.analysisReadyBytes) {
                 this._pushAnalyzer(target.analyzer, aligned);
             }
         }
@@ -509,7 +593,7 @@ export class CrossfadeController extends Transform {
             this._resumeTarget(target);
         }
         const result = written === output.length ? output : output.subarray(0, written);
-        if (analyzePlayback && result.length > 0) {
+        if (analyzePlayback && this.smartAnalysisEnabled && result.length > 0) {
             this._pushAnalyzer(target.playbackAnalyzer, result);
         }
         return result;
@@ -549,11 +633,21 @@ export class CrossfadeController extends Transform {
         const next = this.next;
         if (!transition || !next)
             return true;
-        if (next.length < main.length) {
+        let incoming = null;
+        if (next.length >= main.length) {
+            incoming = this._readTarget(next, main.length);
+        }
+        else if (next.ended) {
+            const partial = next.length > 0 ? this._readTarget(next, next.length) : null;
+            const padded = Buffer.alloc(main.length);
+            if (partial?.length)
+                partial.copy(padded, 0);
+            incoming = padded;
+        }
+        else {
             transition.incomingStarvedFrames += main.length / this.bytesPerFrame;
             return this.push(main);
         }
-        const incoming = this._readTarget(next, main.length);
         if (!incoming || incoming.length !== main.length) {
             transition.incomingStarvedFrames += main.length / this.bytesPerFrame;
             return this.push(main);
@@ -603,6 +697,67 @@ export class CrossfadeController extends Transform {
             (1 - runtime.incomingGainStart) * smoothInStart;
         const entryGainEnd = runtime.incomingGainStart + (1 - runtime.incomingGainStart) * smoothInEnd;
         const entryGainStep = (entryGainEnd - entryGainStart) / Math.max(1, frames);
+        const crossover = runtime.crossover;
+        let mixLimiterGain = crossover.mixLimiterGain;
+        const limiterReleaseCoefficient = 1 - Math.exp(-1 / (SAMPLE_RATE * 0.08));
+        const sampleScale = this.float32 ? 32768 : 1;
+        const readSample = (buffer, byteOffset) => (this.float32
+            ? buffer.readFloatLE(byteOffset)
+            : buffer.readInt16LE(byteOffset)) * sampleScale;
+        const hasCrossoverEffects = runtime.strategy === 'dip' ||
+            runtime.bassSwap ||
+            runtime.echoTail ||
+            runtime.sidechain ||
+            runtime.tiltSmoothing ||
+            runtime.hpfSweep ||
+            runtime.tapeStop ||
+            runtime.washoutDelay ||
+            runtime.spinback ||
+            runtime.stutterBuild ||
+            runtime.stereoMorph ||
+            runtime.energyLift ||
+            runtime.energyDrop ||
+            runtime.multiBand ||
+            runtime.lpfSweep ||
+            (runtime.midDuckDb ?? 0) !== 0;
+        if (!hasCrossoverEffects) {
+            let outGain = outStart;
+            let inGain = inStart;
+            let entryGain = entryGainStart;
+            for (let frame = 0; frame < frames; frame++) {
+                const offset = frame * this.bytesPerFrame;
+                const outL = readSample(outgoing, offset);
+                const outR = readSample(outgoing, offset + this.bytesPerSample);
+                const inL = readSample(incoming, offset);
+                const inR = readSample(incoming, offset + this.bytesPerSample);
+                let left = outL * outGain + inL * inGain * entryGain;
+                let right = outR * outGain + inR * inGain * entryGain;
+                if (!this.float32) {
+                    const peak = Math.max(Math.abs(left), Math.abs(right));
+                    const targetGain = peak > 32767 ? 32767 / peak : 1;
+                    if (targetGain < mixLimiterGain) {
+                        mixLimiterGain = targetGain;
+                    }
+                    else {
+                        mixLimiterGain += (1 - mixLimiterGain) * limiterReleaseCoefficient;
+                    }
+                    left *= mixLimiterGain;
+                    right *= mixLimiterGain;
+                    output.writeInt16LE(this._clampSample(left), offset);
+                    output.writeInt16LE(this._clampSample(right), offset + this.bytesPerSample);
+                }
+                else {
+                    output.writeFloatLE(left / 32768, offset);
+                    output.writeFloatLE(right / 32768, offset + this.bytesPerSample);
+                }
+                outGain += outStep;
+                inGain += inStep;
+                entryGain += entryGainStep;
+            }
+            crossover.mixLimiterGain = mixLimiterGain;
+            runtime.elapsedFrames = Math.min(runtime.durationFrames, runtime.elapsedFrames + frames);
+            return output;
+        }
         const durationSeconds = runtime.durationFrames / SAMPLE_RATE;
         const [outBassStart, inBassStart] = this._bassSwapGains(startProgress, durationSeconds);
         const [outBassEnd, inBassEnd] = this._bassSwapGains(endProgress, durationSeconds);
@@ -615,7 +770,7 @@ export class CrossfadeController extends Transform {
         const outMidEnd = outEnd * outMidEndFactor;
         const outMidStep = (outMidEnd - outMidStart) / Math.max(1, frames);
         const isDip = runtime.strategy === 'dip';
-        const sweepDepth = isDip ? 1.0 : runtime.bassSwap ? 0.0 : 0.35;
+        const sweepDepth = isDip ? 1.0 : runtime.lpfSweep ? 0.35 : 0.0;
         const sweepStartHz = 18000;
         const sweepEndHz = isDip ? 800 : 2500;
         const startSweepAmount = startProgress * startProgress * (3 - 2 * startProgress) * sweepDepth;
@@ -638,13 +793,6 @@ export class CrossfadeController extends Transform {
         let entryGain = entryGainStart;
         let outBassGain = outBassStart;
         let inBassGain = inBassStart;
-        const crossover = runtime.crossover;
-        let mixLimiterGain = crossover.mixLimiterGain;
-        const limiterReleaseCoefficient = 1 - Math.exp(-1 / (SAMPLE_RATE * 0.08));
-        const sampleScale = this.float32 ? 32768 : 1;
-        const readSample = (buffer, byteOffset) => (this.float32
-            ? buffer.readFloatLE(byteOffset)
-            : buffer.readInt16LE(byteOffset)) * sampleScale;
         for (let frame = 0; frame < frames; frame++) {
             const offset = frame * this.bytesPerFrame;
             const outgoingLeft = readSample(outgoing, offset);
@@ -1128,6 +1276,9 @@ export class CrossfadeController extends Transform {
         armed.energyLift = newPlan.effects.energyLift;
         armed.energyDrop = newPlan.effects.energyDrop;
         armed.multiBand = newPlan.effects.multiBand;
+        armed.lpfSweep =
+            newPlan.effects.lpfSweep ||
+                (!newPlan.effects.bassSwap && armed.strategy === 'mix');
         armed.curve = this._resolveCurve(newPlan.effects.curve || armed.curve);
         armed.midDuckDb = newPlan.effects.midDuckDb;
         armed.durationMs = newPlan.crossfadeDurationMs;
@@ -1253,6 +1404,7 @@ export class CrossfadeController extends Transform {
             armed.energyLift = false;
             armed.energyDrop = false;
             armed.multiBand = false;
+            armed.lpfSweep = false;
             armed.midDuckDb = 0;
             armed.curve = this._resolveCurve('sinusoidal');
             armed.durationMs = Math.min(armed.durationMs, Math.max(1, armed.sourceEndPositionMs - mainProfile.durationMs - 500));
@@ -1331,6 +1483,7 @@ export class CrossfadeController extends Transform {
             energyLift: armed.energyLift,
             energyDrop: armed.energyDrop,
             multiBand: armed.multiBand,
+            lpfSweep: armed.lpfSweep,
             onComplete: next.onComplete,
             incomingGainStart,
             crossover: {
@@ -1488,7 +1641,7 @@ export class CrossfadeController extends Transform {
             return;
         }
         if (!this.bridge && this.next && this.isReady()) {
-            this.startCrossfade();
+            this.startCrossfade(undefined, undefined, undefined, this.smartAnalysisEnabled ? 'smart' : 'preload');
             this._schedulePump(0);
             return;
         }
@@ -1560,31 +1713,34 @@ export class CrossfadeController extends Transform {
         const mapped = clamped <= handoff
             ? bed * (handoff > 0 ? clamped / handoff : 0)
             : bed + (1 - bed) * ((clamped - handoff) / Math.max(1e-6, 1 - handoff));
-        const smoothed = mapped * mapped * (3 - 2 * mapped);
-        let outGain = 1 - smoothed;
-        let inGain = smoothed;
+        let outGain = 1 - mapped;
+        let inGain = mapped;
         if (curve === 'linear') {
-            outGain = 1 - smoothed;
-            inGain = smoothed;
+            outGain = 1 - mapped;
+            inGain = mapped;
         }
         else if (curve === 's-curve') {
-            const sigIn = 1 / (1 + Math.exp(-10 * (smoothed - 0.5)));
+            const sigIn = 1 / (1 + Math.exp(-10 * (mapped - 0.5)));
             const sig0 = 1 / (1 + Math.exp(5));
             const sig1 = 1 / (1 + Math.exp(-5));
-            inGain = Math.max(0, Math.min(1, (sigIn - sig0) / (sig1 - sig0)));
-            outGain = 1 - inGain;
+            const shaped = Math.max(0, Math.min(1, (sigIn - sig0) / (sig1 - sig0)));
+            const angle = shaped * HALF_PI;
+            outGain = Math.cos(angle);
+            inGain = Math.sin(angle);
         }
         else if (curve === 'exponential') {
-            const k = 2.5;
-            inGain = (Math.exp(k * smoothed) - 1) / (Math.exp(k) - 1);
-            outGain = (Math.exp(k * (1 - smoothed)) - 1) / (Math.exp(k) - 1);
+            const k = 3;
+            const shaped = (Math.exp(k * mapped) - 1) / (Math.exp(k) - 1);
+            outGain = 1 - shaped;
+            inGain = shaped;
         }
         else if (curve === 'logarithmic') {
-            inGain = Math.log10(1 + 9 * smoothed);
-            outGain = Math.log10(1 + 9 * (1 - smoothed));
+            const shaped = Math.log10(1 + 9 * mapped);
+            outGain = 1 - shaped;
+            inGain = shaped;
         }
         else {
-            const angle = smoothed * HALF_PI;
+            const angle = mapped * HALF_PI;
             inGain = Math.sin(angle);
             outGain = Math.cos(angle);
         }

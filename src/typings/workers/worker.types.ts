@@ -192,6 +192,9 @@ export interface PlayerHandoffSnapshot {
   isPaused?: boolean
   volume?: number
   filters?: Record<string, unknown> | object
+  fading?: import('../playback/player.types.ts').FadingConfig
+  crossfade?: import('../playback/player.types.ts').CrossfadeConfig
+  tape?: import('../playback/player.types.ts').TapeConfig
   voice?: PlayerVoiceState
   contentLength?: number | null
   downloadedBytes?: number

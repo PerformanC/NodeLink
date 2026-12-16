@@ -12,7 +12,8 @@ import type {
   PlayerTrack,
   PlayerVoiceState,
   PlayPayload,
-  SponsorBlockSegment
+  SponsorBlockSegment,
+  TapeConfig
 } from '../typings/playback/player.types.ts'
 import { logger } from '../utils.ts'
 
@@ -33,6 +34,7 @@ export type PlayerInterceptorAction =
   | 'setFilters'
   | 'setFading'
   | 'setCrossfade'
+  | 'setTape'
   | 'updateVoice'
 
 /**
@@ -800,6 +802,29 @@ export default class PlayerManager {
 
     const player = this.getLocalPlayerOrThrow(this.getPlayerKey(guildId))
     return player.setCrossfade(crossfadeConfig)
+  }
+
+  /**
+   * Updates tape spin-down/spin-up configuration.
+   */
+  async setTape(
+    guildId: string,
+    tapeConfig?: TapeConfig
+  ): Promise<boolean | PlayerCommandResponse> {
+    const interception = await this._runInterceptors(
+      'setTape',
+      guildId,
+      tapeConfig
+    )
+    if (interception?.handled)
+      return interception.result as PlayerCommandResponse
+
+    if (this.isCluster) {
+      return this.runClusterMutation(guildId, 'setTape', [tapeConfig])
+    }
+
+    const player = this.getLocalPlayerOrThrow(this.getPlayerKey(guildId))
+    return player.setTape(tapeConfig)
   }
 
   /**

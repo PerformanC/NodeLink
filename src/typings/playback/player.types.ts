@@ -139,12 +139,15 @@ export interface AudioResource {
   fadeTo?(volume: number, durationMs: number, curve?: string): void
   tapeTo?(durationMs: number, type: 'start' | 'stop', curve?: string): void
   checkTapeRampCompleted?(): boolean
+  getTapeRate?(): number
+  getTapeLagMs?(): number
   scratchTo?(
     durationMs: number,
     style: import('./processing.types.ts').ScratchStyle
   ): void
   checkScratchEffectCompleted?(): boolean
   getEffectiveRate?: () => number
+  hasCrossfade?(): boolean
   getRMS?: () => number
   getAudioVisualization?: () =>
     | import('../../playback/processing/AudioVisualization.ts').AudioVisualizationSnapshot
@@ -181,9 +184,17 @@ export interface CrossfadeConfig {
   bufferMs?: number
 }
 
+/** Per-player tape spin-down/spin-up configuration. */
+export interface TapeConfig {
+  enabled?: boolean
+  duration?: number
+  curve?: import('./processing.types.ts').TapeCurve
+}
+
 /** PCM buffering options passed to the crossfade controller. */
 export interface CrossfadePrepareOptions {
   durationMs: number
+  mode?: CrossfadeMode
   outgoingTrackId?: string
   incomingTrackId?: string
   minBufferMs?: number
@@ -208,7 +219,8 @@ export interface ExtendedAudioStream extends AudioResource {
   startCrossfade?(
     durationMs?: number,
     curve?: string,
-    availableMs?: number
+    availableMs?: number,
+    mode?: CrossfadeMode
   ): boolean
   clearCrossfade?(): void
   setCrossfadePaused?(paused: boolean): void
@@ -361,6 +373,7 @@ export interface NodeLinkOptions {
     gateThresholdLUFS?: number
     filterTransitions?: FilterTransitionsConfig
     crossfade?: CrossfadeConfig
+    tape?: TapeConfig
     automix?: {
       enabled?: boolean
       silenceThresholdDb?: number
@@ -560,6 +573,7 @@ export interface PlayerStateJSON {
   volume: number
   fading?: FadingConfig | undefined
   crossfade?: CrossfadeConfig | undefined
+  tape?: TapeConfig | undefined
   loudnessNormalizer: boolean
   paused: boolean
   filters: FiltersState

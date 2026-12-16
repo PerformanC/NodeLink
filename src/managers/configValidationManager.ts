@@ -328,7 +328,14 @@ export default class ConfigValidationManager {
                   },
                   curve: {
                     type: 'string',
-                    enum: ['linear', 'sine', 'sinusoidal'],
+                    enum: [
+                      'linear',
+                      'exponential',
+                      'logarithmic',
+                      's-curve',
+                      'sine',
+                      'sinusoidal'
+                    ],
                     optional: true
                   },
                   mode: {
@@ -348,6 +355,32 @@ export default class ConfigValidationManager {
                     integer: true,
                     min: 0,
                     max: 30000,
+                    optional: true
+                  }
+                }
+              },
+              tape: {
+                type: 'object',
+                optional: true,
+                props: {
+                  enabled: { type: 'boolean', default: false },
+                  duration: {
+                    type: 'number',
+                    integer: true,
+                    min: 100,
+                    max: 5000,
+                    optional: true
+                  },
+                  curve: {
+                    type: 'string',
+                    enum: [
+                      'linear',
+                      'exponential',
+                      's-curve',
+                      'quadratic',
+                      'sine',
+                      'sinusoidal'
+                    ],
                     optional: true
                   }
                 }

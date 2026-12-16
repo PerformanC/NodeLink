@@ -435,6 +435,19 @@ export default class PlayerManager {
         return player.setCrossfade(crossfadeConfig);
     }
     /**
+     * Updates tape spin-down/spin-up configuration.
+     */
+    async setTape(guildId, tapeConfig) {
+        const interception = await this._runInterceptors('setTape', guildId, tapeConfig);
+        if (interception?.handled)
+            return interception.result;
+        if (this.isCluster) {
+            return this.runClusterMutation(guildId, 'setTape', [tapeConfig]);
+        }
+        const player = this.getLocalPlayerOrThrow(this.getPlayerKey(guildId));
+        return player.setTape(tapeConfig);
+    }
+    /**
      * Enables or disables loudness normalization.
      */
     async setLoudnessNormalizer(guildId, enabled) {

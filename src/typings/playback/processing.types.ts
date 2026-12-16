@@ -29,6 +29,18 @@ export type FadeCurve =
   | 'exponential'
   | 'logarithmic'
   | 's-curve'
+  | 'quadratic'
+  | 'sine'
+  | 'sinusoidal'
+
+/**
+ * Supported tape ramp curve types.
+ */
+export type TapeCurve =
+  | 'linear'
+  | 'exponential'
+  | 's-curve'
+  | 'quadratic'
   | 'sine'
   | 'sinusoidal'
 
@@ -109,10 +121,15 @@ export interface IScratchTransformer extends Transform {
  */
 export interface ITapeTransformer extends Transform {
   tapeTo(durationMs: number, type: 'start' | 'stop', curve?: string): void
+  setRate(rate: number): void
   process(chunk: Buffer): Buffer
+  processFloat32?(chunk: Buffer): Buffer
+  flush(): Buffer
+  flushFloat32?(): Buffer
   isActive(): boolean
   checkRampCompleted(): boolean
   getRate(): number
+  getLagMs?(): number
 }
 
 /**

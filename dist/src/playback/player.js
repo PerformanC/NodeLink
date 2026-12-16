@@ -84,6 +84,7 @@ export class Player {
     volumePercent;
     filters = {};
     crossfade;
+    tape;
     position = 0;
     connStatus = 'disconnected';
     connection = null;
@@ -113,6 +114,7 @@ export class Player {
     _ignoreIdleStoppedUntil = 0;
     _lyricsBasePosition = 0;
     _lyricsBasePackets = 0;
+    _tapeBaseLagMs = 0;
     _lyricsMarkerTimer = null;
     _lyricsRequestRevision = 0;
     _audioMixerInitPromise = null;
@@ -158,6 +160,7 @@ export class Player {
         this.volumePercent = this.nodelink.options?.defaultVolume ?? 100;
         this.fading = this.nodelink.options?.playback.audio?.fading;
         this.crossfade = this.nodelink.options?.playback.audio?.crossfade;
+        this.tape = this.nodelink.options?.playback.audio?.tape;
         this.loudnessNormalizer =
             this.nodelink.options?.playback.audio?.loudnessNormalizer ?? false;
         // Initialize ducking controller from config
@@ -589,6 +592,7 @@ export class Player {
                 this._lyricsBasePosition = 0;
                 this._lyricsBasePackets =
                     this.connection?.statistics?.packetsExpected ?? 0;
+                this._tapeBaseLagMs = 0;
                 this._fading('trackEndSchedule', { startPosition: 0 });
                 const oldStream = this.connection?.play(resource);
                 if (oldStream)
@@ -780,6 +784,7 @@ export class Player {
         this._destroyAudioMixer();
         this._lyricsBasePosition = 0;
         this._lyricsBasePackets = this.connection?.statistics?.packetsExpected ?? 0;
+        this._tapeBaseLagMs = 0;
         if (this._lyricsMarkerTimer) {
             clearTimeout(this._lyricsMarkerTimer);
             this._lyricsMarkerTimer = null;
@@ -957,9 +962,15 @@ export class Player {
     }
     _realPosition() {
         const audioStream = this._getAudioStream();
-        const playbackSpeed = audioStream?.getEffectiveRate?.() ?? this._getTimescaleSpeed();
         const packets = this.connection?.statistics?.packetsExpected ?? this._lyricsBasePackets;
         const deltaPackets = Math.max(0, packets - this._lyricsBasePackets);
+        const tapeLagDelta = Math.max(0, (audioStream?.getTapeLagMs?.() ?? 0) - this._tapeBaseLagMs);
+        const tapeRate = audioStream?.getTapeRate?.() ?? 1.0;
+        if (tapeLagDelta > 0 || tapeRate < 0.999) {
+            const effectiveOutputMs = Math.max(0, deltaPackets * 20 - tapeLagDelta);
+            return (this._lyricsBasePosition + effectiveOutputMs * this._getTimescaleSpeed());
+        }
+        const playbackSpeed = audioStream?.getEffectiveRate?.() ?? this._getTimescaleSpeed();
         return this._lyricsBasePosition + deltaPackets * 20 * playbackSpeed;
     }
     _getTimescaleSpeed() {
@@ -974,8 +985,10 @@ export class Player {
     _snapshotPosition() {
         if (!this.connection?.audioStream)
             return;
+        const audioStream = this._getAudioStream();
         this._lyricsBasePosition = this._realPosition();
         this._lyricsBasePackets = this.connection.statistics?.packetsExpected ?? 0;
+        this._tapeBaseLagMs = audioStream?.getTapeLagMs?.() ?? 0;
     }
     /**
      * Fetches an audio resource for playback.
@@ -1484,6 +1497,7 @@ export class Player {
             return false;
         this._lyricsBasePosition = position;
         this._lyricsBasePackets = this.connection?.statistics?.packetsExpected ?? 0;
+        this._tapeBaseLagMs = 0;
         return true;
     }
     async _startPlayback(startTime = 0) {
@@ -1524,7 +1538,7 @@ export class Player {
             this._onError(err);
             return false;
         }
-        const result = await this._connectAndPlayStream(urlData, startTime, 'start-playback', 'trackStartArm', `Playing resource for guild ${this.guildId}`).catch((error) => {
+        const result = await this._connectAndPlayStream(urlData, startTime, 'start-playback', 'trackStartArm', `Playing resource for guild ${this.guildId}`, true).catch((error) => {
             if (isStale())
                 return false;
             throw error;
@@ -1534,7 +1548,17 @@ export class Player {
         this._fading('trackEndSchedule', { startPosition: startTime || 0 });
         this._stuckTime = 0;
         if (this.nextTrack && this.nextResourceIsCrossfade) {
-            this._scheduleCrossfadePreparation(startTime || 0);
+            const audioStream = this._getAudioStream();
+            if (audioStream?.hasCrossfade?.() ??
+                Boolean(audioStream?.prepareCrossfade)) {
+                this._scheduleCrossfadePreparation(startTime || 0);
+            }
+            else {
+                const pendingNext = this.nextTrack;
+                this.nextResourceIsCrossfade = false;
+                this.nextTrack = null;
+                void this.preload(pendingNext);
+            }
         }
         if (this.track.info.sourceName === 'youtube' ||
             this.track.info.sourceName === 'ytmusic') {
@@ -1604,6 +1628,7 @@ export class Player {
                     endTime,
                     track: info
                 });
+                this._preloadGeneration += 1;
                 this._cancelPlaybackOpening();
                 if (this.track) {
                     this._emitTrackEnd(EndReasons.REPLACED);
@@ -1680,6 +1705,7 @@ export class Player {
         if (seekPosition < 0 ||
             (this.track.info.length > 0 && seekPosition > this.track.info.length))
             return false;
+        this._cancelFadeTimer('pause');
         this._cancelPlaybackOpening();
         const revision = this._playbackRevision;
         const isStale = () => this.destroying ||
@@ -1995,6 +2021,7 @@ export class Player {
             this._lyricsBasePosition = position;
             this._lyricsBasePackets =
                 this.connection?.statistics?.packetsExpected ?? 0;
+            this._tapeBaseLagMs = 0;
             return true;
         }
         catch (e) {
@@ -2079,6 +2106,7 @@ export class Player {
         this.setFilters(this.filters);
         logger('debug', 'Player', `Playing resource for guild ${this.guildId} after legacy seek`);
         this._currentResource = resource;
+        this._resetAudioConsumptionBaseline(position);
         this.connection.play(resource);
         // Connect ducking controller to the new audio stream
         if (this.duckingController && resource.fadeTo) {
@@ -2092,6 +2120,7 @@ export class Player {
             return false;
         this._lyricsBasePosition = position;
         this._lyricsBasePackets = this.connection?.statistics?.packetsExpected ?? 0;
+        this._tapeBaseLagMs = 0;
         return true;
     }
     /**
@@ -2108,6 +2137,7 @@ export class Player {
                 return false;
             }
             this._preloadGeneration += 1;
+            this._cancelFadeTimer('pause');
             this._cancelPlaybackOpening();
             if (this.nextResource || this.nextResourceIsCrossfade) {
                 this._discardNextTrack();
@@ -2171,13 +2201,17 @@ export class Player {
             const crossfadeConfig = this._getCrossfadeConfig();
             const audioStream = this._getAudioStream();
             const currentLength = this.track?.endTime || this.track?.info.length || 0;
+            const streamSupportsCrossfade = audioStream
+                ? (audioStream.hasCrossfade?.() ??
+                    Boolean(audioStream.prepareCrossfade))
+                : Boolean(this.isUpdatingTrack);
             const shouldCrossfade = !!crossfadeConfig &&
                 !!this.track &&
                 !this.track.info.isStream &&
                 !payload.info.isStream &&
                 Number.isFinite(currentLength) &&
-                currentLength > 0 &&
-                !!audioStream?.prepareCrossfade;
+                currentLength > 1000 &&
+                streamSupportsCrossfade;
             if (shouldCrossfade) {
                 this._crossfadeToken += 1;
                 this.nextTrack = payload;
@@ -2186,7 +2220,8 @@ export class Player {
                     clearTimeout(this._fadeTimers.trackEnd);
                     this._fadeTimers.trackEnd = null;
                 }
-                this._scheduleCrossfadePreparation();
+                if (audioStream)
+                    this._scheduleCrossfadePreparation();
                 return true;
             }
             const trackInfo = {
@@ -2263,7 +2298,6 @@ export class Player {
         if (shouldPause) {
             this._pausedAtPosition = this._realPosition();
             const audioStream = this._getAudioStream();
-            audioStream?.setCrossfadePaused?.(true);
             this._clearCrossfadeTimer();
             if (this.nextResourceIsCrossfade &&
                 !audioStream?.getCrossfadeState?.().active) {
@@ -2282,6 +2316,7 @@ export class Player {
                 this.emitEvent(GatewayEvents.PAUSE, { paused: true });
                 return true;
             }
+            audioStream?.setCrossfadePaused?.(true);
             this.isPaused = true;
             this.connection?.pause?.('requested');
         }
@@ -2294,7 +2329,7 @@ export class Player {
             this._fading('resume');
             if (audioStream)
                 this.connection?.unpause?.('requested');
-            this._rescheduleCrossfade(this._pausedAtPosition);
+            this._rescheduleCrossfade(this._realPosition());
         }
         this.emitEvent(GatewayEvents.PAUSE, { paused: this.isPaused });
         return true;
@@ -2329,6 +2364,17 @@ export class Player {
     setFading(config) {
         logger('debug', 'Player', `[Action: setFading] Method invoked for guild ${this.guildId}`);
         this.fading = config;
+        return true;
+    }
+    /**
+     * Sets tape spin-down/spin-up configuration.
+     *
+     * @param config - New tape config; disables tape when undefined.
+     * @returns Always true.
+     */
+    setTape(config) {
+        logger('debug', 'Player', `[Action: setTape] Method invoked for guild ${this.guildId}`);
+        this.tape = config;
         return true;
     }
     /**
@@ -3135,6 +3181,7 @@ export class Player {
             volume: this.volumePercent,
             fading: this.fading,
             crossfade: this.crossfade,
+            tape: this.tape,
             loudnessNormalizer: this.loudnessNormalizer,
             paused: this.isPaused,
             filters: this.filters,
@@ -3166,6 +3213,11 @@ export class Player {
             isPaused: this.isPaused,
             volume: this.volumePercent,
             filters: mode === 'periodicIpc' ? this.filters : structuredClone(this.filters),
+            fading: mode === 'periodicIpc' ? this.fading : structuredClone(this.fading),
+            crossfade: mode === 'periodicIpc'
+                ? this.crossfade
+                : structuredClone(this.crossfade),
+            tape: mode === 'periodicIpc' ? this.tape : structuredClone(this.tape),
             voice: mode === 'periodicIpc' ? this.voice : structuredClone(this.voice),
             contentLength: this.profilerStreamStats.totalBytes,
             downloadedBytes: this.profilerStreamStats.downloadedBytes
@@ -3226,8 +3278,7 @@ export class Player {
             if (!hasFade && !hasEndTime && !this.track.info.isStream)
                 return false;
             const startPosition = payload.startPosition || 0;
-            const playbackSpeed = this._getAudioStream()?.getEffectiveRate?.() ??
-                this._getTimescaleSpeed();
+            const playbackSpeed = this._getTimescaleSpeed();
             const remaining = Math.max(0, total - startPosition) /
                 (playbackSpeed > 0 ? playbackSpeed : 1);
             const fadeDuration = hasFade ? Math.min(teSection.duration, remaining) : 0;
@@ -3297,27 +3348,65 @@ export class Player {
             timers.trackEnd.unref?.();
             return true;
         }
-        if (this.fading?.enabled !== true)
+        const tapeConfig = action === 'pause' || action === 'resume' ? this._getTapeConfig() : null;
+        if (this.fading?.enabled !== true && !tapeConfig)
             return false;
         let section = null;
-        if (action === 'trackStart' || action === 'trackStartArm')
-            section = this.fading.trackStart;
-        else if (action === 'trackStop')
-            section = this.fading.trackStop;
-        else if (action === 'seek' || action === 'seekPrepare')
-            section = this.fading.seek;
-        else if (action === 'pause')
-            section = this.fading.pause;
-        else if (action === 'resume')
-            section = this.fading.resume;
-        else
+        if (this.fading?.enabled === true) {
+            if (action === 'trackStart' || action === 'trackStartArm')
+                section = this.fading.trackStart;
+            else if (action === 'trackStop')
+                section = this.fading.trackStop;
+            else if (action === 'seek' || action === 'seekPrepare')
+                section = this.fading.seek;
+            else if (action === 'pause')
+                section = this.fading.pause;
+            else if (action === 'resume')
+                section = this.fading.resume;
+            else
+                return false;
+        }
+        else if (tapeConfig && (action === 'pause' || action === 'resume')) {
+            section = {
+                duration: tapeConfig.duration,
+                curve: tapeConfig.curve,
+                type: 'tape'
+            };
+        }
+        else {
             return false;
+        }
+        if (tapeConfig &&
+            section &&
+            (!Number.isFinite(section.duration) || section.duration <= 0)) {
+            section = {
+                duration: tapeConfig.duration,
+                curve: tapeConfig.curve,
+                type: 'tape'
+            };
+        }
+        else if (tapeConfig &&
+            !section &&
+            (action === 'pause' || action === 'resume')) {
+            section = {
+                duration: tapeConfig.duration,
+                curve: tapeConfig.curve,
+                type: 'tape'
+            };
+        }
         if (!section || !Number.isFinite(section.duration) || section.duration <= 0)
             return false;
+        const hasVolumeFade = this.fading?.enabled === true &&
+            (section.type === 'volume' ||
+                section.type === 'both' ||
+                section.type === undefined);
+        const hasTapeRamp = Boolean(tapeConfig) || section.type === 'tape' || section.type === 'both';
+        const tapeDuration = tapeConfig?.duration ?? section.duration;
+        const tapeCurve = tapeConfig?.curve ?? section.curve;
         const fadeType = section.type || 'volume';
         const scratchStyle = section.curve ||
             'random';
-        if (fadeType === 'tape' || fadeType === 'scratch') {
+        if (hasTapeRamp || fadeType === 'scratch') {
             this._snapshotPosition();
         }
         if (action === 'trackStartArm') {
@@ -3408,11 +3497,11 @@ export class Player {
                 timers.trackEnd = null;
             }
             this._cancelFadeTimer('pause');
-            if (fadeType === 'volume' || fadeType === 'both') {
+            if (hasVolumeFade) {
                 stream.fadeTo?.(0, section.duration, section.curve);
             }
-            if (fadeType === 'tape' || fadeType === 'both') {
-                stream.tapeTo?.(section.duration, 'stop', section.curve);
+            if (hasTapeRamp) {
+                stream.tapeTo?.(tapeDuration, 'stop', tapeCurve);
             }
             if (fadeType === 'scratch') {
                 const style = ['wash', 'backspin', 'baby', 'stop'].includes(scratchStyle)
@@ -3420,26 +3509,46 @@ export class Player {
                     : 'wash';
                 stream.scratchTo?.(section.duration, style);
             }
+            const targetWaitMs = hasTapeRamp
+                ? hasVolumeFade
+                    ? Math.max(section.duration, tapeDuration)
+                    : tapeDuration
+                : section.duration;
             const startTime = Date.now();
             const checkInterval = setInterval(() => {
-                const elapsed = Date.now() - startTime;
-                if (elapsed < section.duration)
+                if (!this.isPaused || this.destroying) {
+                    clearInterval(checkInterval);
+                    if (timers.pause?.interval === checkInterval)
+                        timers.pause = null;
                     return;
-                const effectsDone = fadeType === 'tape' || fadeType === 'both'
+                }
+                const elapsed = Date.now() - startTime;
+                if (elapsed < targetWaitMs)
+                    return;
+                const effectsDone = hasTapeRamp
                     ? stream.checkTapeRampCompleted?.() === true
-                    : fadeType !== 'scratch' || stream.checkScratchEffectCompleted?.() === true;
-                const isTimeUp = elapsed > section.duration + 500; // Safety timeout
+                    : fadeType !== 'scratch' ||
+                        stream.checkScratchEffectCompleted?.() === true;
+                const isTimeUp = elapsed > targetWaitMs + 500; // Safety timeout
                 if (effectsDone || isTimeUp) {
                     clearInterval(checkInterval);
+                    const drainDelayMs = hasTapeRamp ? 220 : 750;
                     const drainTimeout = setTimeout(() => {
+                        if (!this.isPaused || this.destroying) {
+                            if (timers.pause?.timeout === drainTimeout)
+                                timers.pause = null;
+                            return;
+                        }
+                        this._pausedAtPosition = this._realPosition();
+                        stream.setCrossfadePaused?.(true);
                         this.connection?.pause?.('requested');
                         timers.pause = null;
-                    }, 750);
+                    }, drainDelayMs);
                     drainTimeout.unref?.();
                     if (timers.pause)
                         timers.pause.timeout = drainTimeout;
                 }
-            }, 40);
+            }, 25);
             checkInterval.unref?.();
             timers.pause = { interval: checkInterval };
             return true;
@@ -3449,14 +3558,17 @@ export class Player {
             if (!stream)
                 return false;
             logger('debug', 'Player', `Resume fade triggered for guild ${this.guildId}`);
-            if (fadeType === 'volume' || fadeType === 'both') {
+            if (hasVolumeFade) {
                 if (stream.setFadeVolume)
                     stream.setFadeVolume(0);
                 stream.fadeTo?.(1, section.duration, section.curve);
             }
-            if (fadeType === 'tape' || fadeType === 'both') {
-                stream.tapeTo?.(0, 'stop');
-                stream.tapeTo?.(section.duration, 'start', section.curve);
+            if (hasTapeRamp) {
+                const currentRate = stream.getTapeRate?.() ?? 1.0;
+                if (currentRate >= 0.999) {
+                    stream.tapeTo?.(0, 'stop');
+                }
+                stream.tapeTo?.(tapeDuration, 'start', tapeCurve);
             }
             if (fadeType === 'scratch') {
                 stream.scratchTo?.(0, 'stop');
@@ -3494,33 +3606,62 @@ export class Player {
         }
         return false;
     }
+    _getTapeConfig() {
+        const config = this.tape;
+        if (config?.enabled !== true)
+            return null;
+        const rawDuration = Number(config.duration);
+        const duration = Number.isFinite(rawDuration) && rawDuration > 0
+            ? Math.max(100, Math.min(5000, Math.round(rawDuration)))
+            : 500;
+        const curve = config.curve === 'linear' ||
+            config.curve === 'exponential' ||
+            config.curve === 's-curve' ||
+            config.curve === 'quadratic' ||
+            config.curve === 'sine' ||
+            config.curve === 'sinusoidal'
+            ? config.curve
+            : 's-curve';
+        return {
+            enabled: true,
+            duration,
+            curve
+        };
+    }
     _getCrossfadeConfig() {
         const config = this.crossfade;
-        const duration = Number(config?.duration);
-        if (config?.enabled !== true ||
-            !Number.isFinite(duration) ||
-            duration <= 0) {
+        if (config?.enabled !== true)
             return null;
-        }
-        const boundedDuration = Math.min(30000, Math.round(duration));
-        const minBufferMs = Math.max(20, Math.min(boundedDuration, Math.round(Number(config.minBufferMs) || 250)));
+        const duration = Number(config?.duration);
         const mode = config.mode === 'stream'
             ? 'stream'
             : config.mode === 'smart'
                 ? 'smart'
                 : 'preload';
+        const boundedDuration = Number.isFinite(duration) && duration > 0
+            ? mode === 'smart'
+                ? Math.min(30000, Math.round(duration))
+                : Math.max(3000, Math.min(10000, Math.round(duration)))
+            : 5000;
+        const minBufferMs = Math.max(20, Math.min(boundedDuration, Math.round(Number(config.minBufferMs) || 250)));
         const configuredBuffer = Math.round(Number(config.bufferMs) || 0);
         const bufferMs = Math.max(minBufferMs, configuredBuffer > 0
             ? configuredBuffer
             : mode === 'stream'
                 ? minBufferMs
                 : Math.min(30000, boundedDuration + Math.min(4000, boundedDuration)));
+        const curve = config.curve === 'linear' ||
+            config.curve === 'exponential' ||
+            config.curve === 'logarithmic' ||
+            config.curve === 's-curve' ||
+            config.curve === 'sine' ||
+            config.curve === 'sinusoidal'
+            ? config.curve
+            : 'sinusoidal';
         return {
             enabled: true,
             duration: boundedDuration,
-            curve: config.curve === 'linear' || config.curve === 'sine'
-                ? config.curve
-                : 'sinusoidal',
+            curve,
             mode,
             minBufferMs,
             bufferMs
@@ -3564,8 +3705,12 @@ export class Player {
         }
         const currentPosition = _startPosition ?? this._realPosition();
         const remainingMs = Math.max(0, total - currentPosition);
-        const crossfadeDurationMs = config.duration || 6000;
-        const prepLeadMs = Math.min(35000, Math.max(15000, crossfadeDurationMs * 3 + 10000));
+        const crossfadeDurationMs = config.duration || 5000;
+        const prepLeadMs = config.mode === 'smart'
+            ? Math.min(35000, Math.max(15000, crossfadeDurationMs * 3 + 10000))
+            : config.mode === 'stream'
+                ? Math.max(3000, crossfadeDurationMs + 2000)
+                : Math.max(5000, crossfadeDurationMs + 4000);
         const delay = Math.max(0, remainingMs - prepLeadMs);
         const token = this._crossfadeToken;
         const payload = this.nextTrack;
@@ -3593,7 +3738,8 @@ export class Player {
         }
         const currentStreamInfo = this.streamInfo;
         let outgoingTailRms;
-        if (currentStreamInfo &&
+        if (config.mode === 'smart' &&
+            currentStreamInfo &&
             !(currentTrack.endTime && currentTrack.endTime < currentTrack.info.length)) {
             const totalTrackMs = currentTrack.endTime && currentTrack.endTime > 0
                 ? currentTrack.endTime
@@ -3647,19 +3793,27 @@ export class Player {
             fetched.stream.destroy();
             return;
         }
-        const prepared = audioStream.prepareCrossfade(fetched.stream.stream, {
-            durationMs: config.duration,
-            outgoingTrackId: currentTrack.info.identifier,
-            incomingTrackId: payload.info.identifier,
-            getOutgoingTailRms: () => TransitionProfileCache.get(currentTrack.info.identifier)?.outroProfile
-                ?.sourceEndRms ?? outgoingTailRms,
-            getOutgoingProfile: () => TransitionProfileCache.get(currentTrack.info.identifier) ?? null,
-            getIncomingProfile: () => TransitionProfileCache.get(payload.info.identifier) ?? null,
-            minBufferMs: config.minBufferMs,
-            bufferMs: Math.min(30000, Math.max(config.bufferMs, Math.min(16000, config.duration * 2 + 4000), this._crossfadePreparationSafetyMs + config.minBufferMs))
-        }, (consumedMs) => this._completeCrossfade(token, consumedMs));
+        const prepared = (audioStream.hasCrossfade?.() ?? true) &&
+            audioStream.prepareCrossfade(fetched.stream.stream, {
+                durationMs: config.duration,
+                mode: config.mode,
+                outgoingTrackId: currentTrack.info.identifier,
+                incomingTrackId: payload.info.identifier,
+                getOutgoingTailRms: () => TransitionProfileCache.get(currentTrack.info.identifier)
+                    ?.outroProfile?.sourceEndRms ?? outgoingTailRms,
+                getOutgoingProfile: () => TransitionProfileCache.get(currentTrack.info.identifier) ?? null,
+                getIncomingProfile: () => TransitionProfileCache.get(payload.info.identifier) ?? null,
+                minBufferMs: config.minBufferMs,
+                bufferMs: Math.min(30000, Math.max(config.bufferMs, Math.min(16000, config.duration * 2 + 4000), this._crossfadePreparationSafetyMs + config.minBufferMs))
+            }, (consumedMs) => this._completeCrossfade(token, consumedMs));
         if (!prepared || token !== this._crossfadeToken) {
             fetched.stream.destroy();
+            if (!(audioStream.hasCrossfade?.() ?? true) &&
+                token === this._crossfadeToken) {
+                this.nextResourceIsCrossfade = false;
+                this.nextTrack = null;
+                void this.preload(payload);
+            }
             return;
         }
         this.nextResource = fetched.stream;
@@ -3696,8 +3850,14 @@ export class Player {
             total = cachedProfile.outroProfile.naturalOutroPointMs;
         }
         const position = startPosition ?? this._realPosition();
-        const duration = Math.min(config.duration, Math.max(1, total - position));
-        const selectionWindow = getCrossfadeSelectionWindowMs(duration);
+        const remainingTotal = Math.max(1, total - position);
+        const maxShortTrackOverlap = config.mode !== 'smart' &&
+            total < config.duration * 1.2 &&
+            position < 1000
+            ? Math.max(1, Math.floor(total * 0.5))
+            : config.duration;
+        const duration = Math.min(config.duration, maxShortTrackOverlap, remainingTotal);
+        const selectionWindow = config.mode === 'smart' ? getCrossfadeSelectionWindowMs(duration) : 0;
         const transitionWindow = duration + selectionWindow;
         const playbackRate = Math.max(0.01, stream.getEffectiveRate?.() ?? 1);
         const pipelineLead = this._getPipelineLeadMs(stream, position);
@@ -3720,7 +3880,7 @@ export class Player {
                     this._crossfadeTimer.unref?.();
                     return;
                 }
-                const started = stream.startCrossfade?.(Math.min(duration, sourceRemaining), config.curve, sourceRemaining) ?? false;
+                const started = stream.startCrossfade?.(Math.min(duration, sourceRemaining), config.curve, sourceRemaining, config.mode) ?? false;
                 if (started) {
                     logger('debug', 'Crossfade', `Armed musical selection window for guild ${this.guildId} with ${Math.round(sourceRemaining)}ms remaining and ${Math.round(currentPipelineLead)}ms pipeline lead`);
                     return;
@@ -3780,6 +3940,7 @@ export class Player {
         this._lyricsBasePosition = consumedMs;
         this._lyricsBasePackets =
             this.connection?.statistics?.packetsExpected ?? this._lyricsBasePackets;
+        this._tapeBaseLagMs = this._getAudioStream()?.getTapeLagMs?.() ?? 0;
         this._lastPosition = consumedMs;
         this.sponsorBlock.segments = [];
         this.sponsorBlock.lastSkippedUuid = null;
@@ -3816,12 +3977,24 @@ export class Player {
         logger('debug', 'Player', `[Action: setCrossfade] Method invoked for guild ${this.guildId}`);
         this.crossfade = config;
         this._clearCrossfadeTimer();
-        if (this.nextResourceIsCrossfade && !this._getCrossfadeConfig()) {
+        const resolved = this._getCrossfadeConfig();
+        if (this.nextResourceIsCrossfade && !resolved) {
+            const pendingNext = this.nextTrack;
+            const isActiveTransition = Boolean(this._getAudioStream()?.getCrossfadeState?.().active);
             this.clearNextTrack();
+            if (!isActiveTransition && pendingNext) {
+                void this.preload(pendingNext);
+            }
             this._fading('trackEndSchedule', { startPosition: this._realPosition() });
         }
         else if (this.nextResourceIsCrossfade) {
             this._rescheduleCrossfade();
+        }
+        else if (resolved &&
+            this.nextTrack &&
+            (this._getAudioStream()?.hasCrossfade?.() ?? false)) {
+            const pendingNext = this.nextTrack;
+            void this.preload(pendingNext);
         }
         return true;
     }

@@ -14,8 +14,13 @@ import type {
   PlayerTrack,
   PlayerVoiceState,
   PlayPayload,
+  TapeConfig,
   TrackInfoExtended
 } from '../typings/playback/player.types.ts'
+import type {
+  FadeCurve,
+  TapeCurve
+} from '../typings/playback/processing.types.ts'
 import type { EncodedTrackPayload } from '../typings/utils.types.ts'
 import { decodeTrack, logger, sendErrorResponse } from '../utils.ts'
 
@@ -115,6 +120,9 @@ interface PlayerPatchPayload {
 
   /** Optional crossfade configuration payload. */
   crossfade?: ApiRequest['body']
+
+  /** Optional tape spin-down/spin-up configuration payload. */
+  tape?: ApiRequest['body']
 
   /**
    * Voice state update payload.
@@ -243,6 +251,9 @@ interface PlayerPatchBodyInput {
 
   /** Candidate crossfade configuration. */
   crossfade?: ApiRequest['body']
+
+  /** Candidate tape configuration. */
+  tape?: ApiRequest['body']
 
   /**
    * Candidate voice payload.
@@ -474,6 +485,12 @@ interface PlayersRoutePlayerManager {
   setCrossfade: (
     guildId: string,
     crossfadeConfig?: CrossfadeConfig
+  ) => Promise<boolean | object>
+
+  /** Applies per-player tape spin-down/spin-up settings. */
+  setTape: (
+    guildId: string,
+    tapeConfig?: TapeConfig
   ) => Promise<boolean | object>
 
   /**
@@ -781,6 +798,131 @@ function getTrackUpdateInput(
   }
 }
 
+const CROSSFADE_CURVES = new Set<FadeCurve>([
+  'linear',
+  'exponential',
+  'logarithmic',
+  's-curve',
+  'sine',
+  'sinusoidal'
+])
+
+const TAPE_CURVES = new Set<TapeCurve>([
+  'linear',
+  'exponential',
+  's-curve',
+  'quadratic',
+  'sine',
+  'sinusoidal'
+])
+
+function isValidCrossfadePayload(value: ApiRequest['body']): boolean {
+  if (!isObjectRecord(value)) return false
+  if (value.enabled !== undefined && typeof value.enabled !== 'boolean') {
+    return false
+  }
+  const mode = value.mode
+  if (
+    mode !== undefined &&
+    mode !== 'preload' &&
+    mode !== 'stream' &&
+    mode !== 'smart'
+  ) {
+    return false
+  }
+  if (value.curve !== undefined) {
+    if (
+      typeof value.curve !== 'string' ||
+      !CROSSFADE_CURVES.has(value.curve as FadeCurve)
+    ) {
+      return false
+    }
+  }
+  if (value.duration !== undefined) {
+    if (
+      typeof value.duration !== 'number' ||
+      !Number.isFinite(value.duration) ||
+      value.duration < 0
+    ) {
+      return false
+    }
+    if (mode !== 'smart') {
+      if (
+        value.enabled === true &&
+        (value.duration < 3000 || value.duration > 10000)
+      ) {
+        return false
+      }
+      if (
+        value.enabled !== true &&
+        value.duration > 0 &&
+        (value.duration < 3000 || value.duration > 10000)
+      ) {
+        return false
+      }
+    } else if (value.duration > 30000) {
+      return false
+    }
+  }
+  if (
+    value.minBufferMs !== undefined &&
+    (typeof value.minBufferMs !== 'number' ||
+      !Number.isFinite(value.minBufferMs) ||
+      value.minBufferMs < 20 ||
+      value.minBufferMs > 30000)
+  ) {
+    return false
+  }
+  if (
+    value.bufferMs !== undefined &&
+    (typeof value.bufferMs !== 'number' ||
+      !Number.isFinite(value.bufferMs) ||
+      value.bufferMs < 0 ||
+      value.bufferMs > 30000)
+  ) {
+    return false
+  }
+  return true
+}
+
+function isValidTapePayload(value: ApiRequest['body']): boolean {
+  if (!isObjectRecord(value)) return false
+  if (value.enabled !== undefined && typeof value.enabled !== 'boolean') {
+    return false
+  }
+  if (value.curve !== undefined) {
+    if (
+      typeof value.curve !== 'string' ||
+      !TAPE_CURVES.has(value.curve as TapeCurve)
+    ) {
+      return false
+    }
+  }
+  if (value.duration !== undefined) {
+    if (
+      typeof value.duration !== 'number' ||
+      !Number.isFinite(value.duration) ||
+      value.duration < 0
+    ) {
+      return false
+    }
+    if (
+      value.enabled === true &&
+      (value.duration < 100 || value.duration > 5000)
+    ) {
+      return false
+    }
+    if (
+      value.enabled !== true &&
+      value.duration > 0 &&
+      (value.duration < 100 || value.duration > 5000)
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
 /**
  * Parses and validates the player patch payload.
  *
@@ -886,10 +1028,12 @@ function getPlayerPatchPayload(
   }
 
   const crossfade = payload.crossfade
-  if (
-    crossfade !== undefined &&
-    (!crossfade || typeof crossfade !== 'object' || Array.isArray(crossfade))
-  ) {
+  if (crossfade !== undefined && !isValidCrossfadePayload(crossfade)) {
+    return null
+  }
+
+  const tape = payload.tape
+  if (tape !== undefined && !isValidTapePayload(tape)) {
     return null
   }
 
@@ -927,6 +1071,7 @@ function getPlayerPatchPayload(
     filters: filtersValue as FiltersState | undefined,
     fading,
     crossfade,
+    tape,
     voice: voice ?? undefined
   }
 }
@@ -1026,28 +1171,66 @@ function sanitizeFadingConfig(raw: ApiRequest['body']): FadingConfig {
 function sanitizeCrossfadeConfig(raw: ApiRequest['body']): CrossfadeConfig {
   if (!isObjectRecord(raw)) return { enabled: false }
 
+  const enabled = raw.enabled === true
   const duration = Number(raw.duration)
   const minBufferMs = Number(raw.minBufferMs)
   const bufferMs = Number(raw.bufferMs)
   const curve = raw.curve
-  const mode = raw.mode
+  const mode =
+    raw.mode === 'stream'
+      ? 'stream'
+      : raw.mode === 'smart'
+        ? 'smart'
+        : 'preload'
+
+  const resolvedDuration =
+    Number.isFinite(duration) && duration > 0
+      ? mode === 'smart'
+        ? Math.max(0, Math.min(30000, Math.round(duration)))
+        : Math.max(3000, Math.min(10000, Math.round(duration)))
+      : enabled
+        ? 5000
+        : 0
 
   return {
-    enabled: raw.enabled === true,
-    duration: Number.isFinite(duration)
-      ? Math.max(0, Math.min(30000, Math.round(duration)))
-      : 5000,
+    enabled,
+    duration: resolvedDuration,
     curve:
-      curve === 'linear' || curve === 'sine' || curve === 'sinusoidal'
-        ? curve
+      typeof curve === 'string' && CROSSFADE_CURVES.has(curve as FadeCurve)
+        ? (curve as FadeCurve)
         : 'sinusoidal',
-    mode: mode === 'stream' ? 'stream' : mode === 'smart' ? 'smart' : 'preload',
+    mode,
     minBufferMs: Number.isFinite(minBufferMs)
       ? Math.max(20, Math.min(30000, Math.round(minBufferMs)))
       : 250,
     bufferMs: Number.isFinite(bufferMs)
       ? Math.max(0, Math.min(30000, Math.round(bufferMs)))
       : 0
+  }
+}
+
+/**
+ * Sanitizes tape spin-down/spin-up settings and bounds duration.
+ * @param raw - Raw tape payload.
+ * @returns Safe tape configuration.
+ */
+function sanitizeTapeConfig(raw: ApiRequest['body']): TapeConfig {
+  if (!isObjectRecord(raw)) return { enabled: false }
+
+  const enabled = raw.enabled === true
+  const duration = Number(raw.duration)
+  const curve = raw.curve
+
+  return {
+    enabled,
+    duration:
+      Number.isFinite(duration) && duration > 0
+        ? Math.max(100, Math.min(5000, Math.round(duration)))
+        : 500,
+    curve:
+      typeof curve === 'string' && TAPE_CURVES.has(curve as TapeCurve)
+        ? (curve as TapeCurve)
+        : 's-curve'
   }
 }
 
@@ -1279,6 +1462,24 @@ async function applyPlayerPatch(
   const shouldClearNextTrack =
     payload.nextTrack === null || payload.nextTrack?.encoded === null
 
+  if (payload.fading !== undefined) {
+    await session.players.setFading(
+      guildId,
+      sanitizeFadingConfig(payload.fading)
+    )
+  }
+
+  if (payload.crossfade !== undefined) {
+    await session.players.setCrossfade(
+      guildId,
+      sanitizeCrossfadeConfig(payload.crossfade)
+    )
+  }
+
+  if (payload.tape !== undefined) {
+    await session.players.setTape(guildId, sanitizeTapeConfig(payload.tape))
+  }
+
   if (stopPlayer) {
     await session.players.stop(guildId)
   }
@@ -1328,20 +1529,6 @@ async function applyPlayerPatch(
 
   if (payload.filters !== undefined) {
     await session.players.setFilters(guildId, payload.filters)
-  }
-
-  if (payload.fading !== undefined) {
-    await session.players.setFading(
-      guildId,
-      sanitizeFadingConfig(payload.fading)
-    )
-  }
-
-  if (payload.crossfade !== undefined) {
-    await session.players.setCrossfade(
-      guildId,
-      sanitizeCrossfadeConfig(payload.crossfade)
-    )
   }
 
   if (payload.loudnessNormalizer !== undefined) {

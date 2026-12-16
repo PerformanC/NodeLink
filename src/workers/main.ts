@@ -2301,6 +2301,9 @@ async function processQueue(queueKey: string): Promise<void> {
           isPaused,
           volume,
           filters,
+          fading,
+          crossfade,
+          tape,
           voice
         } = snapshot
         const playerKey = `${sessionId}:${guildId}`
@@ -2322,6 +2325,13 @@ async function processQueue(queueKey: string): Promise<void> {
 
         if (voice) player.updateVoice(voice)
         if (volume) player.volume(volume)
+        if (fading)
+          (player.setFading as ((c: unknown) => void) | undefined)?.(fading)
+        if (crossfade)
+          (player.setCrossfade as ((c: unknown) => void) | undefined)?.(
+            crossfade
+          )
+        if (tape) (player.setTape as ((c: unknown) => void) | undefined)?.(tape)
         if (filters && Object.keys(filters).length > 0)
           player.setFilters(filters)
 
