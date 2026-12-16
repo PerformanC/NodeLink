@@ -72,7 +72,8 @@ The matrix below keeps the structure and notes from the previous README. Its `v3
 | [Pomice](https://github.com/cloudwithax/pomice) | Python | unknown | No | v1 and v2 | |
 | [lava-lyra](https://github.com/ParrotXray/lava-lyra) | Python | Yes | Yes | v3 | |
 | [Hikari-ongaku](https://github.com/MPlatypus/hikari-ongaku) | Python | unknown | No | v1 and v2 | |
-| [Moonlink.js](https://github.com/1Lucas1apk/moonlink.js) | TypeScript | Yes | Yes | v1, v2, v3 | |
+| [Moonlink.js](https://github.com/1Lucas1apk/moonlink.js) | TypeScript | Yes | Yes | v1, v2, v3 | NodeLink Native |
+| [EchoLink](https://github.com/CodeSuthar/EchoLink) | TypeScript | Yes | Yes | v1, v2, v3 | NodeLink Native |
 | [Magmastream](https://github.com/Blackfort-Hosting/magmastream) | TypeScript | Yes | Yes | v1 and v3 | |
 | [Lavacord](https://github.com/lavacord/Lavacord) | TypeScript | No | No | v1 and v2 | |
 | [Shoukaku](https://github.com/Deivu/Shoukaku) | TypeScript | Yes | No | v1, v2, v3 | |
