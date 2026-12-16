@@ -1152,6 +1152,8 @@ export class Player {
     )
     const conn = this.connection
 
+    conn?.cancelPlaybackTimers?.()
+
     const mls = this.connection?.mlsSession
     if (mls?._pendingKeyPackage) mls._pendingKeyPackage = null
 
@@ -3383,6 +3385,7 @@ export class Player {
       this.isPaused = true
       this.connection?.pause?.('requested')
     } else {
+      this._cancelFadeTimer('pause')
       this.isPaused = false
       const audioStream = this._getAudioStream()
       this._isResuming = Boolean(audioStream && !this.isUpdatingTrack)

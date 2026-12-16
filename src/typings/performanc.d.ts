@@ -185,6 +185,7 @@ declare module '@performanc/voice' {
     on(event: string, listener: (...args: unknown[]) => void): this
 
     play(resource: unknown): VoiceAudioStream | null | undefined
+    cancelPlaybackTimers?(): void
     stop(reason?: string): void
     pause(reason?: string): void
     unpause(reason?: string): void

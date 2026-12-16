@@ -802,6 +802,7 @@ export class Player {
         this._destroyCrossfadeResources(preserveCrossfade);
         logger('debug', 'Player', `[Cleanup] Triggering stream cleanup for guild ${this.guildId}. Context: ${context}`);
         const conn = this.connection;
+        conn?.cancelPlaybackTimers?.();
         const mls = this.connection?.mlsSession;
         if (mls?._pendingKeyPackage)
             mls._pendingKeyPackage = null;
@@ -2285,6 +2286,7 @@ export class Player {
             this.connection?.pause?.('requested');
         }
         else {
+            this._cancelFadeTimer('pause');
             this.isPaused = false;
             const audioStream = this._getAudioStream();
             this._isResuming = Boolean(audioStream && !this.isUpdatingTrack);
