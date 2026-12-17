@@ -391,9 +391,7 @@ export interface VimeoHlsResult {
  * @public
  */
 export type VimeoStreamResult =
-  | VimeoProgressiveResult
-  | VimeoSegmentedResult
-  | VimeoHlsResult
+  VimeoProgressiveResult | VimeoSegmentedResult | VimeoHlsResult
 
 /**
  * Handoff cache entry storing a playlist result with expiration.

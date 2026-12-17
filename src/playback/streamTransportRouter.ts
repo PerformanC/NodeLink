@@ -311,7 +311,8 @@ export function resolveStreamTransportRoute(
   }
 
   const fallbackAction = config.defaultAction ?? DEFAULT_ACTION
-  const fallbackProfile = fallbackAction.bufferProfile ?? BufferProfiles.STANDARD
+  const fallbackProfile =
+    fallbackAction.bufferProfile ?? BufferProfiles.STANDARD
   return {
     transport: fallbackAction.transport,
     output: fallbackAction.output,

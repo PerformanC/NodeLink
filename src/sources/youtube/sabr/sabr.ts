@@ -97,11 +97,7 @@ const PROTECTION_REFRESH_COOLDOWN_MS = 30_000
 const MAX_TRACKED_SEGMENTS_PER_ITAG = 64
 
 type RecoveryReason =
-  | 'protection'
-  | 'reload'
-  | 'starvation'
-  | 'http'
-  | 'session'
+  'protection' | 'reload' | 'starvation' | 'http' | 'session'
 
 /**
  * Computes the SHA-256 hash of a byte array as a hex string.

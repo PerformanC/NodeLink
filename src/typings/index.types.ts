@@ -147,9 +147,7 @@ export interface IBunSocketWrapper extends EventEmitter {
  * @public
  */
 export type NodelinkServerType =
-  | import('bun').Server<BunSocketData>
-  | http.Server
-  | null
+  import('bun').Server<BunSocketData> | http.Server | null
 
 /**
  * WebSocket server type used by Nodelink

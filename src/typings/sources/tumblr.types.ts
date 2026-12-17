@@ -193,8 +193,7 @@ export type TumblrTrackUrlResult = TrackUrlResult & {
  * @public
  */
 export type TumblrLoadStreamResult =
-  | TrackStreamResult
-  | { exception: { message: string; severity: string } }
+  TrackStreamResult | { exception: { message: string; severity: string } }
 
 /**
  * Minimal NodeLink context required by Tumblr source.

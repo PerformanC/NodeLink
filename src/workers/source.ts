@@ -1,4 +1,3 @@
-import { createPcmResponse } from '../playback/pcmRange.ts'
 import fs from 'node:fs'
 import fsPromises from 'node:fs/promises'
 import http from 'node:http'
@@ -6,6 +5,7 @@ import https from 'node:https'
 import inspector from 'node:inspector/promises'
 import type { Socket } from 'node:net'
 import net from 'node:net'
+import { resolve as resolvePath } from 'node:path'
 import {
   createHistogram,
   monitorEventLoopDelay,
@@ -13,18 +13,17 @@ import {
   type RecordableHistogram
 } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
-import { resolve as resolvePath } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import v8 from 'node:v8'
 import { getUnsupportedProfilerAction } from '../bootstrap/runtime.ts'
 import type PluginManager from '../managers/pluginManager.ts'
 import type { PluginManagerContext } from '../managers/pluginManager.ts'
 import { migrateConfig } from '../modules/config/configMigration.ts'
+import { createPcmResponse } from '../playback/pcmRange.ts'
 import { StreamTransportClient } from '../playback/streamTransport.ts'
 
 import type {
   JsonValue,
-  NodelinkConfig,
   StreamOutputMode
 } from '../typings/config/config.types.ts'
 import type { NodeLink } from '../typings/playback/player.types.ts'
@@ -339,7 +338,9 @@ async function drainSourceProcess(socket: Socket): Promise<void> {
 
 function sendStreamChunk(id: string, chunk: Buffer | string): void {
   const payload = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-  withControlSocket((socket) => sendFrame(socket, id, SourceFrame.data, payload))
+  withControlSocket((socket) =>
+    sendFrame(socket, id, SourceFrame.data, payload)
+  )
 }
 
 function sendChatAction(
@@ -347,7 +348,9 @@ function sendChatAction(
   data: { op: 'actions'; actions: Array<Record<string, unknown>> }
 ): void {
   const payload = Buffer.from(JSON.stringify(data), 'utf8')
-  withControlSocket((socket) => sendFrame(socket, id, SourceFrame.chat, payload))
+  withControlSocket((socket) =>
+    sendFrame(socket, id, SourceFrame.chat, payload)
+  )
 }
 
 function sendStreamEnd(id: string): void {
@@ -492,8 +495,7 @@ async function runTask(task: QueuedTask, stream?: boolean): Promise<void> {
       executeTask(task, controller.signal)
     )
   } catch (error) {
-    if (!controller.signal.aborted)
-      sendStreamError(task.id, String(error))
+    if (!controller.signal.aborted) sendStreamError(task.id, String(error))
   } finally {
     timing?.execution.record(
       Math.max(1, Math.round((performance.now() - started) * 1000))
@@ -1121,8 +1123,7 @@ const handleProfilerCommand = async (
     } catch {}
     activeHeapSampling = null
 
-    const profile =
-      (result.profile as unknown as Record<string, unknown>) || {}
+    const profile = (result.profile as unknown as Record<string, unknown>) || {}
     const topSites = summarizeHeapSamplingProfile(profile)
 
     return {

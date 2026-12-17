@@ -878,7 +878,7 @@ export default class GaanaSource
     const isSliced = mappedTracks.length > tracks.length
 
     let totalTracks: number | null = null
-    let isPartial: boolean | undefined = undefined
+    let isPartial: boolean | undefined
 
     if (
       typeof upstreamTotal === 'number' &&

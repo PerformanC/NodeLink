@@ -582,7 +582,7 @@ export default class PandoraSource {
                 : null) ??
             null;
         let totalTracks = null;
-        let isPartial = undefined;
+        let isPartial;
         if (rawTotalNum !== null) {
             totalTracks = rawTotalNum;
             isPartial = tracks.length < rawTotalNum;
@@ -738,7 +738,7 @@ export default class PandoraSource {
                 : null) ??
             null;
         let totalTracks = null;
-        let isPartial = undefined;
+        let isPartial;
         if (rawTotalNum !== null) {
             totalTracks = rawTotalNum;
             isPartial = tracks.length < rawTotalNum;

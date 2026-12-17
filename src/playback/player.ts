@@ -3260,7 +3260,8 @@ export class Player {
       }
 
       const urlData = await this.nodelink.sources.getTrackUrl(trackInfo)
-      if (urlData.exception || generation !== this._preloadGeneration) return false
+      if (urlData.exception || generation !== this._preloadGeneration)
+        return false
 
       const fetched = await this._fetchResource(payload.info, urlData, 0)
       if ('exception' in fetched) return false
@@ -4894,7 +4895,8 @@ export class Player {
         const effectsDone =
           fadeType === 'tape' || fadeType === 'both'
             ? stream.checkTapeRampCompleted?.() === true
-            : fadeType !== 'scratch' || stream.checkScratchEffectCompleted?.() === true
+            : fadeType !== 'scratch' ||
+              stream.checkScratchEffectCompleted?.() === true
         const isTimeUp = elapsed > section.duration + 500 // Safety timeout
 
         if (effectsDone || isTimeUp) {

@@ -1252,7 +1252,9 @@ if (createdVoiceRelay) {
 nodelink.statsManager = new StatsManager(nodelink);
 nodelink.credentialManager = new CredentialManager(nodelink);
 nodelink.trackCacheManager = new TrackCacheManager(nodelink, {
-    maxHotEntries: config.cluster?.specializedSourceWorker?.enabled ? 0 : undefined
+    maxHotEntries: config.cluster?.specializedSourceWorker?.enabled
+        ? 0
+        : undefined
 });
 await nodelink.trackCacheManager.load();
 nodelink.sourceWorkerManager = {
@@ -1266,9 +1268,7 @@ const configuredLifecycle = config.cluster?.specializedSourceWorker?.lifecycle;
 nodelink.sourceLifecycle = {
     ...configuredLifecycle,
     pinned: specializedSourcesEnabled ? [] : (configuredLifecycle?.pinned ?? []),
-    prewarm: specializedSourcesEnabled
-        ? []
-        : (configuredLifecycle?.prewarm ?? [])
+    prewarm: specializedSourcesEnabled ? [] : (configuredLifecycle?.prewarm ?? [])
 };
 nodelink.sources = new SourceManager(nodelink);
 nodelink.routePlanner = new RoutePlannerManager(nodelink);

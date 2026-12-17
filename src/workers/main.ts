@@ -1441,7 +1441,11 @@ const connectCommandSocket = (): void => {
 if (eventSocketPath) connectEventSocket()
 if (commandSocketPath) connectCommandSocket()
 
-function createWorkerSession(sessionId: string, guildId: string, userId: string) {
+function createWorkerSession(
+  sessionId: string,
+  guildId: string,
+  userId: string
+) {
   return {
     id: sessionId,
     userId,
@@ -1726,7 +1730,9 @@ if (createdVoiceRelay) {
 nodelink.statsManager = new StatsManager(nodelink)
 nodelink.credentialManager = new CredentialManager(nodelink)
 nodelink.trackCacheManager = new TrackCacheManager(nodelink, {
-  maxHotEntries: config.cluster?.specializedSourceWorker?.enabled ? 0 : undefined
+  maxHotEntries: config.cluster?.specializedSourceWorker?.enabled
+    ? 0
+    : undefined
 })
 await nodelink.trackCacheManager.load()
 ;(nodelink as Record<string, unknown>).sourceWorkerManager = {
@@ -1744,9 +1750,7 @@ const configuredLifecycle = config.cluster?.specializedSourceWorker?.lifecycle
 ;(nodelink as unknown as Record<string, unknown>).sourceLifecycle = {
   ...configuredLifecycle,
   pinned: specializedSourcesEnabled ? [] : (configuredLifecycle?.pinned ?? []),
-  prewarm: specializedSourcesEnabled
-    ? []
-    : (configuredLifecycle?.prewarm ?? [])
+  prewarm: specializedSourcesEnabled ? [] : (configuredLifecycle?.prewarm ?? [])
 }
 
 nodelink.sources = new SourceManager(nodelink)

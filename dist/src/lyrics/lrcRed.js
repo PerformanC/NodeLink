@@ -85,14 +85,18 @@ export default class LrcRedLyrics {
                 lines.push({
                     text,
                     time: lineStart ?? 0,
-                    duration: end === undefined || lineStart === undefined ? 0 : Math.max(0, end - lineStart),
+                    duration: end === undefined || lineStart === undefined
+                        ? 0
+                        : Math.max(0, end - lineStart),
                     ...(words.length ? { words } : {})
                 });
             }
             paragraph = paragraphs.exec(ttml);
         }
-        const synced = allLinesTimed && lines.some(line => line.time > 0 || line.duration > 0 ||
-            line.words?.some(word => Number(word.time) > 0 || Number(word.duration) > 0));
+        const synced = allLinesTimed &&
+            lines.some((line) => line.time > 0 ||
+                line.duration > 0 ||
+                line.words?.some((word) => Number(word.time) > 0 || Number(word.duration) > 0));
         if (synced)
             lines.sort((left, right) => left.time - right.time);
         return { lines, synced };

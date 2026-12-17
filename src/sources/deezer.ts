@@ -25,12 +25,7 @@ import type {
   HttpResponseHeaders,
   TrackEncodeInput
 } from '../typings/utils.types.ts'
-import {
-  encodeTrack,
-  getBestMatch,
-  logger,
-  makeRequest
-} from '../utils.ts'
+import { encodeTrack, getBestMatch, logger, makeRequest } from '../utils.ts'
 
 /**
  * Static IV used by Deezer's Blowfish-CBC chunk decryption scheme.
@@ -144,6 +139,7 @@ interface DeezerParsedContentRange {
  * Minimal Deezer artist payload used by search, resolve, and track builders.
  */
 interface DeezerArtistSummary {
+  link?: string | null
   /**
    * Stable Deezer artist identifier.
    */
@@ -317,7 +313,8 @@ interface DeezerEntity {
   /**
    * Alternate playlist creator metadata.
    */
-  creator?: { name?: string | null } | null
+  creator?: { name?: string | null; link?: string | null } | null
+  release_date?: string | null
 }
 
 /**
@@ -1123,9 +1120,9 @@ export default class DeezerSource implements SourceVariantHandler {
               url: entity.link ?? `https://www.deezer.com/${type}/${id}`,
               artworkUrl: thumbnail,
               author,
-              authorUrl: (entity.creator as any)?.link ?? (entity.artist as any)?.link ?? null,
+              authorUrl: entity.creator?.link ?? entity.artist?.link ?? null,
               isAlbum: type === 'album',
-              createdAt: (entity as any).release_date ?? null,
+              createdAt: entity.release_date ?? null,
               totalTracks: entity.nb_tracks ?? tracks.length,
               isPartial: (entity.nb_tracks ?? tracks.length) > tracks.length
             },

@@ -860,7 +860,7 @@ export interface SourceManager {
   /** Load sources from folder */
   loadFolder: () => Promise<void>
   /** Run a lightweight case from the provider's declarative source tests. */
-  runHealthProbe: (sourceName: string) => Promise<void | false>
+  runHealthProbe: (sourceName: string) => Promise<undefined | false>
   /** List providers with a lightweight declarative health case. */
   getHealthProbeSources: () => string[]
   /** Primary source instances keyed by source name */

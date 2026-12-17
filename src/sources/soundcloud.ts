@@ -30,12 +30,7 @@ import type {
   SourceVariantHandler
 } from '../typings/sources/test.types.ts'
 import type { TrackEncodeInput } from '../typings/utils.types.ts'
-import {
-  encodeTrack,
-  http1makeRequest,
-  logger,
-  makeRequest
-} from '../utils.ts'
+import { encodeTrack, http1makeRequest, logger, makeRequest } from '../utils.ts'
 
 const BASE_URL = 'https://api-v2.soundcloud.com'
 const SOUNDCLOUD_URL = 'https://soundcloud.com'

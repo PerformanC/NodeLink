@@ -6,13 +6,12 @@ import type {
   WorkerMetricsPayload
 } from '../typings/api/stats.types.ts'
 import type { NodelinkConfig } from '../typings/config/config.types.ts'
-import type SourceWorkerManager from './sourceWorkerManager.ts'
 import { logger } from '../utils.ts'
-
 import MetricsRegistry, {
   type MetricsCounter,
   type MetricsGauge
 } from './metricsRegistry.ts'
+import type SourceWorkerManager from './sourceWorkerManager.ts'
 
 export type StatsManagerContext = {
   options: NodelinkConfig
@@ -1043,8 +1042,8 @@ export default class StatsManager {
    */
   private _sanitizeEndpoint(endpoint: string): string {
     if (!endpoint || typeof endpoint !== 'string') return 'unknown'
-    const sanitized = endpoint
-      .split(/[?#]/, 1)[0]!
+    const [path = ''] = endpoint.split(/[?#]/, 1)
+    const sanitized = path
       .replace(/\/sessions\/[A-Za-z0-9]+/g, '/sessions/:sessionId')
       .replace(/\/players\/[0-9]+/g, '/players/:guildId')
       .replace(/\/tracks\/[A-Za-z0-9_-]+/g, '/tracks/:identifier')

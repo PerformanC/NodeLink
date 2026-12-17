@@ -28,9 +28,7 @@ export interface AudioBlock extends AudioBlockMetadata {
 }
 
 export type AudioAmplitudeBehavior =
-  | 'preserves-headroom'
-  | 'bounded'
-  | 'unknown'
+  'preserves-headroom' | 'bounded' | 'unknown'
 
 export type AudioAmplitudeProcessing = 'linear' | 'nonlinear'
 

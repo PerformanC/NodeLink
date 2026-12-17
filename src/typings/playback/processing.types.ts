@@ -25,12 +25,7 @@ export type {
  * Supported fading curve types.
  */
 export type FadeCurve =
-  | 'linear'
-  | 'exponential'
-  | 'logarithmic'
-  | 's-curve'
-  | 'sine'
-  | 'sinusoidal'
+  'linear' | 'exponential' | 'logarithmic' | 's-curve' | 'sine' | 'sinusoidal'
 
 /**
  * Options for VolumeTransformer.
@@ -86,12 +81,7 @@ export interface IFadeTransformer extends Transform {
  * Supported scratch styles.
  */
 export type ScratchStyle =
-  | 'wash'
-  | 'backspin'
-  | 'baby'
-  | 'start'
-  | 'stop'
-  | 'random'
+  'wash' | 'backspin' | 'baby' | 'start' | 'stop' | 'random'
 
 /**
  * Interface for ScratchTransformer.

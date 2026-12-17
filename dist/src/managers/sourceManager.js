@@ -15,8 +15,8 @@ import { parentPort } from 'node:worker_threads';
 import { StreamTransportServer } from '../playback/streamTransport.js';
 import { resolveStreamTransportRoute } from '../playback/streamTransportRouter.js';
 import { SourceLifecycle } from './sourceLifecycle.js';
-import { getBestMatch, logger } from '../utils.js';
 import { normalizePlaylistResult } from '../utils/playlistNormalizer.js';
+import { getBestMatch, logger } from '../utils.js';
 /**
  * Central manager for audio source providers.
  * Handles source discovery, dynamic loading, and request routing based on URL patterns or aliases.
@@ -129,8 +129,8 @@ export default class SourcesManager {
             const create = async () => {
                 const stem = name === 'youtube' ? 'youtube/YouTube' : name;
                 const candidates = [
-                    path.join(sourcesDir, stem + '.ts'),
-                    path.join(sourcesDir, stem + '.js')
+                    path.join(sourcesDir, `${stem}.ts`),
+                    path.join(sourcesDir, `${stem}.js`)
                 ];
                 let file;
                 for (const candidate of candidates) {

@@ -3427,7 +3427,8 @@ export class Player {
                     return;
                 const effectsDone = fadeType === 'tape' || fadeType === 'both'
                     ? stream.checkTapeRampCompleted?.() === true
-                    : fadeType !== 'scratch' || stream.checkScratchEffectCompleted?.() === true;
+                    : fadeType !== 'scratch' ||
+                        stream.checkScratchEffectCompleted?.() === true;
                 const isTimeUp = elapsed > section.duration + 500; // Safety timeout
                 if (effectsDone || isTimeUp) {
                     clearInterval(checkInterval);

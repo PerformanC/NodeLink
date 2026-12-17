@@ -31,10 +31,7 @@ export interface ProxySnapshot {
 }
 
 export type ProxyStrategy =
-  | 'RoundRobin'
-  | 'LeastConnections'
-  | 'LowestLatency'
-  | 'WeightedHealth'
+  'RoundRobin' | 'LeastConnections' | 'LowestLatency' | 'WeightedHealth'
 
 export interface ProxyManagerConfig {
   enabled: boolean

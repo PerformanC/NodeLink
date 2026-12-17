@@ -22,8 +22,7 @@ export type ApiHttpMethod =
  * @public
  */
 export type ApiHeaders =
-  | IncomingHttpHeaders
-  | Record<string, string | string[] | undefined>
+  IncomingHttpHeaders | Record<string, string | string[] | undefined>
 
 /**
  * Socket metadata available on API requests.
@@ -519,4 +518,5 @@ export interface ApiNodelinkServer {
    */
   admissionManager: import('../../managers/admissionManager.ts').default
 }
+
 import type MetricsRegistry from '../../managers/metricsRegistry.ts'

@@ -42,9 +42,7 @@ export type LoadTracksWorkerTask = 'resolve' | 'search' | 'unifiedSearch'
  * Payloads passed to worker tasks for track loading.
  */
 export type LoadTracksWorkerPayload =
-  | { url: string }
-  | { query: string }
-  | { source?: string; query: string }
+  { url: string } | { query: string } | { source?: string; query: string }
 
 /**
  * Combined task and payload used when delegating to a source worker.

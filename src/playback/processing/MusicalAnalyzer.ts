@@ -43,12 +43,7 @@ const HISTORY_FRAMES = 1000
  * Helps prioritize transition strategies that sound natural for the specific genre.
  */
 export type GenreProfile =
-  | 'pop'
-  | 'edm'
-  | 'hiphop'
-  | 'rock'
-  | 'ambient'
-  | 'universal'
+  'pop' | 'edm' | 'hiphop' | 'rock' | 'ambient' | 'universal'
 
 /**
  * Heuristically determines the acoustic genre profile of a track based on real-time metrics,

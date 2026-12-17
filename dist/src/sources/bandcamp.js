@@ -366,8 +366,7 @@ export default class BandcampSource {
                 artworkUrl: this.createPlaylistArtworkUrl(firstPage.imageId, firstPage.isArt),
                 author: this.normalizeText(firstPage.attribution?.name),
                 totalTracks: firstPage.tracksSummary?.totalCount ?? tracks.length,
-                isPartial: (firstPage.tracksSummary?.totalCount ?? tracks.length) >
-                    tracks.length
+                isPartial: (firstPage.tracksSummary?.totalCount ?? tracks.length) > tracks.length
             },
             tracks
         };

@@ -16,10 +16,10 @@ import type {
   RoutePlannerManager as RoutePlannerManagerLike,
   SourceInstance as SourceInstanceBase,
   SourceManager as SourceManagerBase,
+  SourceStreamCapabilities,
   TrackCacheManager as TrackCacheManagerLike,
   TrackInfo,
   TrackStreamResult,
-  SourceStreamCapabilities,
   TrackUrlResult
 } from '../sources/source.types.ts'
 
@@ -209,7 +209,9 @@ export interface RestorePlayerPayload {
  */
 export interface LoadStreamPayload {
   representation?: { header?: string; skip: number; length?: number }
-  resolvedTrackUrl?: TrackUrlResult & { streamCapabilities?: SourceStreamCapabilities }
+  resolvedTrackUrl?: TrackUrlResult & {
+    streamCapabilities?: SourceStreamCapabilities
+  }
   decodedTrackInfo?: TrackInfo
   guildId?: string
   streamId?: string

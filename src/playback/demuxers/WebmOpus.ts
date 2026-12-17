@@ -30,8 +30,8 @@ const TAGS: Readonly<Record<string, boolean>> = Object.freeze({
   '1f43b675': true, // Cluster
   a0: true, // BlockGroup
   '1c53bb6b': true, // Cues
-  'bb': true, // CuePoint
-  'b7': true, // CueTrackPositions
+  bb: true, // CuePoint
+  b7: true, // CueTrackPositions
   '2ad7b1': false, // TimecodeScale
   '4489': false, // Duration
   d7: false, // TrackNumber
@@ -50,9 +50,7 @@ const TAGS: Readonly<Record<string, boolean>> = Object.freeze({
   b3: false // CueTime
 })
 
-const OPUS_HEAD = Buffer.from([
-  0x4f, 0x70, 0x75, 0x73, 0x48, 0x65, 0x61, 0x64
-])
+const OPUS_HEAD = Buffer.from([0x4f, 0x70, 0x75, 0x73, 0x48, 0x65, 0x61, 0x64])
 const MAX_TAG_SIZE = 10 * 1024 * 1024
 const toTightBuffer = (buf: Buffer): Buffer => Buffer.from(buf)
 
@@ -388,7 +386,10 @@ abstract class WebmBaseDemuxer extends Transform {
       return
     }
 
-    if (chunk.length > BUFFER_SIZE || this.ringBuffer.length + chunk.length > BUFFER_SIZE) {
+    if (
+      chunk.length > BUFFER_SIZE ||
+      this.ringBuffer.length + chunk.length > BUFFER_SIZE
+    ) {
       done(
         new Error(
           `WebM parser buffer overflow (buffered=${this.ringBuffer.length}, incoming=${chunk.length}, capacity=${BUFFER_SIZE})`
@@ -473,7 +474,10 @@ abstract class WebmBaseDemuxer extends Transform {
   protected _readEBMLId(chunk: Buffer, offset: number): EbmlIdResult {
     const length = readVintLength(chunk, offset)
     if (length === TOO_SHORT || length === INVALID_VINT) return length
-    return { id: chunk.subarray(offset, offset + length), offset: offset + length }
+    return {
+      id: chunk.subarray(offset, offset + length),
+      offset: offset + length
+    }
   }
 
   protected _readTagSize(chunk: Buffer, offset: number): TagSizeResult {
@@ -599,7 +603,8 @@ abstract class WebmBaseDemuxer extends Transform {
     if (block.trackNumber !== this.currentTrack.number) return
 
     const rawTimestamp =
-      (this.clusterTimecode + BigInt(block.relativeTimecode)) * this.timecodeScaleNs
+      (this.clusterTimecode + BigInt(block.relativeTimecode)) *
+      this.timecodeScaleNs
     const codecDelayNs = this.currentTrack.codecDelayNs ?? 0n
     const timestampNs = rawTimestamp - codecDelayNs
     let elapsedMs = 0
@@ -622,7 +627,6 @@ abstract class WebmBaseDemuxer extends Transform {
 
       elapsedMs += durationMs
     }
-
   }
 
   protected abstract _checkHead(data: Buffer): void

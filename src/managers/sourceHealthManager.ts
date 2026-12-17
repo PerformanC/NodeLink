@@ -108,8 +108,9 @@ export default class SourceHealthManager extends EventEmitter {
   private idleCheckInterval: NodeJS.Timeout | null = null
   private probeInterval: NodeJS.Timeout | null = null
   private isProbing = false
-  private probeRunner: ((sourceName: string) => Promise<void | false>) | null =
-    null
+  private probeRunner:
+    | ((sourceName: string) => Promise<undefined | false>)
+    | null = null
   private probeSources = new Set<string>()
   private probeCursor = 0
   private nextProbeAt: number | null = null
@@ -155,7 +156,7 @@ export default class SourceHealthManager extends EventEmitter {
 
   /** Attaches the source-test-backed lightweight probe runner once providers are loaded. */
   public setProbeRunner(
-    runner: (sourceName: string) => Promise<void | false>,
+    runner: (sourceName: string) => Promise<undefined | false>,
     sources: string[]
   ): void {
     this.probeRunner = runner
@@ -777,7 +778,7 @@ export default class SourceHealthManager extends EventEmitter {
       successRate
     }
 
-    const previousStatus = record.previousStatus
+    const _previousStatus = record.previousStatus
     record.previousStatus = record.status
     record.previousReason = record.reason
     record.previousAction = record.recommendedAction

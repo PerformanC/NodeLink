@@ -17,10 +17,7 @@ import type { TrackPreAnalysisProfile } from './MusicalAnalyzer.ts'
 
 export type AnalysisStatus = 'preparando' | 'pronto' | 'falha'
 export type TransitionStatus =
-  | 'preparando'
-  | 'ativo'
-  | 'concluido'
-  | 'cancelado'
+  'preparando' | 'ativo' | 'concluido' | 'cancelado'
 
 export interface AnalysisRecord {
   trackId: string

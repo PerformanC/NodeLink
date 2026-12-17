@@ -22,24 +22,27 @@ const CELT_FRAME_MS = [2.5, 5, 10, 20] as const
 
 export function getOpusPacketDurationMs(packet: Buffer): number {
   if (!packet?.length) return 20
-  const toc = packet[0]!
+  const toc = packet.readUInt8(0)
   const config = toc >> 3
   const code = toc & 3
-  const frames =
-    code === 0 ? 1 : code < 3 ? 2 : packet.length >= 2 ? packet[1]! & 0x3f : 1
+  const frames = code === 0 ? 1 : code < 3 ? 2 : (packet[1] ?? 1) & 0x3f
+  /* INFO: The low two configuration bits select one of four frame durations. */
+  const index = (config & 3) as 0 | 1 | 2 | 3
   const frameMs =
     config < 12
-      ? SILK_FRAME_MS[config & 3]!
+      ? SILK_FRAME_MS[index]
       : config < 16
-        ? HYBRID_FRAME_MS[config & 1]!
-        : CELT_FRAME_MS[config & 3]!
+        ? HYBRID_FRAME_MS[config % 2 === 0 ? 0 : 1]
+        : CELT_FRAME_MS[index]
   return frameMs * Math.max(1, frames)
 }
 
 export function hasActiveFilterState(filters?: FiltersState): boolean {
   if (!filters || typeof filters !== 'object') return false
   const payload =
-    'filters' in filters && filters.filters && typeof filters.filters === 'object'
+    'filters' in filters &&
+    filters.filters &&
+    typeof filters.filters === 'object'
       ? (filters.filters as Record<string, unknown>)
       : (filters as Record<string, unknown>)
   for (const [key, value] of Object.entries(payload)) {
@@ -255,9 +258,15 @@ export class OpusPassthroughTransform extends Transform {
   }
 
   override _flush(callback: TransformCallback): void {
-    if (!this.pcmChain) return callback()
+    if (!this.pcmChain) {
+      callback()
+      return
+    }
     const { decoder, encoder } = this.pcmChain
-    if (encoder.readableEnded || encoder.destroyed) return callback()
+    if (encoder.readableEnded || encoder.destroyed) {
+      callback()
+      return
+    }
     finished(encoder, () => callback())
     decoder.end()
   }

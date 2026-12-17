@@ -1,7 +1,6 @@
-import { createPcmResponse } from '../playback/pcmRange.ts'
-import type { LoadStreamPayload } from '../typings/workers/worker.types.ts'
 import { Buffer } from 'node:buffer'
-import { Readable, pipeline, type Writable } from 'node:stream'
+import { pipeline, type Readable, type Writable } from 'node:stream'
+import { createPcmResponse } from '../playback/pcmRange.ts'
 import type {
   ApiNodelinkServer,
   ApiRequest,
@@ -23,6 +22,7 @@ import type {
   EncodedTrackPayload,
   HttpProxyConfig
 } from '../typings/utils.types.ts'
+import type { LoadStreamPayload } from '../typings/workers/worker.types.ts'
 import {
   decodeTrack,
   logger,
@@ -740,7 +740,10 @@ function getLoadStreamInput(
   if (req.method === 'POST') {
     const { body } = req
     if (!body || typeof body !== 'object' || Array.isArray(body)) return null
-    return normalizeLoadStreamInput(body as LoadStreamBodyPayload, defaultFormat)
+    return normalizeLoadStreamInput(
+      body as LoadStreamBodyPayload,
+      defaultFormat
+    )
   }
 
   const query = parsedUrl.searchParams
@@ -755,7 +758,8 @@ function getLoadStreamInput(
       itag: itag ? Number(itag) : undefined,
       filters: getFiltersFromQuery(parsedUrl),
       format: query.get('format') ?? undefined,
-      listFormats: query.get('formats') === 'true' || query.get('listFormats') === 'true'
+      listFormats:
+        query.get('formats') === 'true' || query.get('listFormats') === 'true'
     },
     defaultFormat
   )

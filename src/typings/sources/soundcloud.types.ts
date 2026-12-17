@@ -32,11 +32,7 @@ import type {
  * @public
  */
 export type SoundCloudSearchType =
-  | 'tracks'
-  | 'users'
-  | 'albums'
-  | 'playlists'
-  | 'all'
+  'tracks' | 'users' | 'albums' | 'playlists' | 'all'
 
 /**
  * Mapping of search type aliases to canonical types.
@@ -696,9 +692,7 @@ export interface SoundCloudApiPlaylist {
  * @public
  */
 export type SoundCloudApiSearchItem =
-  | SoundCloudApiTrack
-  | SoundCloudApiUser
-  | SoundCloudApiPlaylist
+  SoundCloudApiTrack | SoundCloudApiUser | SoundCloudApiPlaylist
 
 /**
  * Search response from SoundCloud API endpoints.
@@ -752,8 +746,7 @@ export interface SoundCloudApiSearchResponse {
  * @public
  */
 export type SoundCloudApiResolveResponse =
-  | SoundCloudApiTrack
-  | SoundCloudApiPlaylist
+  SoundCloudApiTrack | SoundCloudApiPlaylist
 
 /**
  * Batch tracks endpoint response.

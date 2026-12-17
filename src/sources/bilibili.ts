@@ -53,7 +53,10 @@ const HEADERS = {
 function parseDurationMs(duration: unknown): number {
   const parts = String(duration ?? '').split(':')
   if (parts.length !== 2 && parts.length !== 3) return 0
-  const seconds = parts.reduce((total, part) => total * 60 + (Number(part) || 0), 0)
+  const seconds = parts.reduce(
+    (total, part) => total * 60 + (Number(part) || 0),
+    0
+  )
   return seconds * 1000
 }
 

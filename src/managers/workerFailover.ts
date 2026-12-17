@@ -91,7 +91,10 @@ export class WorkerFailoverCoordinator {
     this.records.delete(playerKey)
   }
 
-  public scheduleFailover(deadWorkerId: number, affectedGuilds: string[]): void {
+  public scheduleFailover(
+    deadWorkerId: number,
+    affectedGuilds: string[]
+  ): void {
     if (this.destroyed || affectedGuilds.length === 0) return
 
     const liveWorkers = this.hooks

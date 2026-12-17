@@ -460,10 +460,7 @@ export interface MxmMacroResponse {
  * @public
  */
 export type MxmResponseBody =
-  | MxmMacroBody
-  | MxmSearchBody
-  | MxmLyricsBody
-  | MxmSubtitleBody
+  MxmMacroBody | MxmSearchBody | MxmLyricsBody | MxmSubtitleBody
 
 /**
  * Token data with expiration

@@ -7,8 +7,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import v8 from 'node:v8';
 import { logger } from '../utils.js';
-import { WorkerFailoverCoordinator } from './workerFailover.js';
 import { splitWorkerExecArgv } from './workerExecArgv.js';
+import { WorkerFailoverCoordinator } from './workerFailover.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 /* INFO: Player state and voice connections live on one worker; retrying elsewhere cannot recover that state. */
@@ -231,9 +231,7 @@ export default class WorkerManager {
         this.socketRotateInProgress = false;
         this.lastSocketRotateAt = 0;
         this.failoverCoordinator = new WorkerFailoverCoordinator({
-            getLiveWorkerIds: () => this.workers
-                .filter((w) => w.isConnected() && w.ready)
-                .map((w) => w.id),
+            getLiveWorkerIds: () => this.workers.filter((w) => w.isConnected() && w.ready).map((w) => w.id),
             getBestTargetWorkerId: (excludeWorkerId) => {
                 let best = null;
                 let minLoad = Number.POSITIVE_INFINITY;
@@ -250,7 +248,7 @@ export default class WorkerManager {
             },
             isWorkerHealthyForHandback: (workerId) => {
                 const w = this.workersById.get(workerId);
-                return Boolean(w && w.isConnected() && w.ready && !this.isDestroying);
+                return Boolean(w?.isConnected() && w.ready && !this.isDestroying);
             },
             assignGuild: (playerKey, workerId) => {
                 const w = this.workersById.get(workerId);
@@ -262,7 +260,7 @@ export default class WorkerManager {
             },
             executeOnWorker: (workerId, type, payload) => {
                 const w = this.workersById.get(workerId);
-                if (!w || !w.isConnected()) {
+                if (!w?.isConnected()) {
                     return Promise.reject(new Error(`Worker ${workerId} unavailable`));
                 }
                 return this.execute(w, type, payload);

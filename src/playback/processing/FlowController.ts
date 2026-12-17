@@ -105,7 +105,9 @@ export class FlowController extends Transform {
         if (!stage) continue
         const fn = (stage as unknown as Float32Processor).processFloat32
         if (stage.isActive() && !fn)
-          throw new Error(`${name} does not support Protected Float32 processing`)
+          throw new Error(
+            `${name} does not support Protected Float32 processing`
+          )
         if (fn) output = fn.call(stage, output)
       }
       const volumeFloat = (this.volume as unknown as Float32Processor)
@@ -152,7 +154,9 @@ export class FlowController extends Transform {
       output.length / 8
     )
     if (layerChunks.size === 0) return output
-    const format = this.float32Mixer!.format
+    const mixer = this.float32Mixer
+    if (!mixer) throw new Error('Protected mixing requires a Float32 mixer')
+    const format = mixer.format
     const sources = [{ data: output, gain: 1, format }]
     for (const layer of layerChunks.values()) {
       sources.push({
@@ -161,7 +165,7 @@ export class FlowController extends Transform {
         format
       })
     }
-    return this.float32Mixer!.mix(sources)
+    return mixer.mix(sources)
   }
 
   /**
@@ -184,11 +188,13 @@ export class FlowController extends Transform {
    * @param volume - New fade volume.
    */
   public setFadeVolume(volume: number): void {
-    ;(this.fade ??= this.createFade()).setGain(volume)
+    this.fade ??= this.createFade()
+    this.fade.setGain(volume)
   }
 
   public fadeTo(volume: number, durationMs: number, curve?: string): void {
-    ;(this.fade ??= this.createFade()).fadeTo(volume, durationMs, curve)
+    this.fade ??= this.createFade()
+    this.fade.fadeTo(volume, durationMs, curve)
   }
 
   public tapeTo(
@@ -196,7 +202,8 @@ export class FlowController extends Transform {
     type: 'start' | 'stop',
     curve?: string
   ): void {
-    const tape = (this.tape ??= this.createTape())
+    this.tape ??= this.createTape()
+    const tape = this.tape
     if (this.processingMode === 'protected' && !('processFloat32' in tape)) {
       throw new Error(
         'Tape effects are not available in Protected mode until Float32 resampling is supported'
@@ -206,7 +213,8 @@ export class FlowController extends Transform {
   }
 
   public scratchTo(durationMs: number, style: ScratchStyle): void {
-    const scratch = (this.scratch ??= this.createScratch())
+    this.scratch ??= this.createScratch()
+    const scratch = this.scratch
     if (this.processingMode === 'protected' && !('processFloat32' in scratch)) {
       throw new Error(
         'Scratch effects are not available in Protected mode until Float32 resampling is supported'

@@ -401,16 +401,14 @@ export interface NeteaseDecodedTrack extends TrackInfo {
  * @public
  */
 export type NeteaseTrackUrlResult =
-  | TrackUrlResult
-  | { exception: NeteaseException }
+  TrackUrlResult | { exception: NeteaseException }
 
 /**
  * Stream loading result payload for Netease source.
  * @public
  */
 export type NeteaseLoadStreamResult =
-  | TrackStreamResult
-  | { exception: NeteaseException }
+  TrackStreamResult | { exception: NeteaseException }
 
 /**
  * Netease source config block.

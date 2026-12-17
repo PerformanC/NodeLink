@@ -112,12 +112,13 @@ export function measureTruePeakF32Stereo(
     for (const weights of phases) {
       let left = 0
       let right = 0
-      for (let tap = 0; tap < FIR_OFFSETS.length; tap++) {
-        const frame = interval + FIR_OFFSETS[tap]!
+      let nextFrame = interval - FIR_PAST_FRAMES
+      for (const coefficient of weights) {
+        const frame = nextFrame++
         if (frame < 0 || frame >= frameCount) continue
         const offset = frame * BYTES_PER_FRAME
-        left += pcm.readFloatLE(offset) * weights[tap]!
-        right += pcm.readFloatLE(offset + BYTES_PER_SAMPLE) * weights[tap]!
+        left += pcm.readFloatLE(offset) * coefficient
+        right += pcm.readFloatLE(offset + BYTES_PER_SAMPLE) * coefficient
       }
       peak = Math.max(peak, Math.abs(left), Math.abs(right))
     }
@@ -300,10 +301,14 @@ export class TruePeakLookaheadLimiter {
       const windowStart = frame - FIR_FUTURE_FRAMES
       const windowEnd = frame + this.lookaheadFrames
       while (nextIntervalToAdd <= windowEnd) {
-        const value = intervalPeaks[nextIntervalToAdd - firstInterval]!
+        const value = intervalPeaks[nextIntervalToAdd - firstInterval] ?? 0
         while (maximumDeque.length > dequeHead) {
-          const lastIntervalIndex = maximumDeque[maximumDeque.length - 1]!
-          if (intervalPeaks[lastIntervalIndex - firstInterval]! > value) break
+          const lastIntervalIndex = maximumDeque[maximumDeque.length - 1]
+          if (
+            lastIntervalIndex === undefined ||
+            (intervalPeaks[lastIntervalIndex - firstInterval] ?? 0) > value
+          )
+            break
           maximumDeque.pop()
         }
         maximumDeque.push(nextIntervalToAdd)
@@ -311,7 +316,7 @@ export class TruePeakLookaheadLimiter {
       }
       while (
         maximumDeque.length > dequeHead &&
-        maximumDeque[dequeHead]! < windowStart
+        (maximumDeque[dequeHead] ?? windowStart) < windowStart
       ) {
         dequeHead++
       }
@@ -394,12 +399,11 @@ export class TruePeakLookaheadLimiter {
     for (const weights of this.phases) {
       let left = 0
       let right = 0
-      for (let tap = 0; tap < FIR_OFFSETS.length; tap++) {
-        const frame = historyFrames + interval + FIR_OFFSETS[tap]!
-        const offset = frame * CHANNELS
-        const coefficient = weights[tap]!
+      let offset = (historyFrames + interval - FIR_PAST_FRAMES) * CHANNELS
+      for (const coefficient of weights) {
         left += (combined[offset] ?? 0) * coefficient
         right += (combined[offset + 1] ?? 0) * coefficient
+        offset += CHANNELS
       }
       peak = Math.max(peak, Math.abs(left), Math.abs(right))
     }

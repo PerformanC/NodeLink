@@ -559,7 +559,7 @@ export default class SourceHealthManager extends EventEmitter {
                 : undefined,
             successRate
         };
-        const previousStatus = record.previousStatus;
+        const _previousStatus = record.previousStatus;
         record.previousStatus = record.status;
         record.previousReason = record.reason;
         record.previousAction = record.recommendedAction;

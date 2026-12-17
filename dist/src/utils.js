@@ -644,7 +644,9 @@ function getProcessCpuLoad() {
     const elapsed = now - cpuSample.time;
     if (elapsed >= 1000000000n) {
         const usage = process.cpuUsage();
-        const used = usage.user - cpuSample.usage.user + (usage.system - cpuSample.usage.system);
+        const used = usage.user -
+            cpuSample.usage.user +
+            (usage.system - cpuSample.usage.system);
         cpuSample.load = (used * 1000) / Number(elapsed);
         cpuSample.usage = usage;
         cpuSample.time = now;
@@ -2556,7 +2558,7 @@ export function getBestMatch(list, original, options = {}) {
     const normalize = (str) => {
         if (!str)
             return '';
-        return str
+        return (str
             .toLowerCase()
             .replace(/feat\.?/g, '')
             .replace(/ft\.?/g, '')
@@ -2566,7 +2568,7 @@ export function getBestMatch(list, original, options = {}) {
             // non-Latin titles (Japanese, Chinese, Cyrillic, etc.) are not erased during normalization.
             // Ref: https://github.com/PerformanC/NodeLink/commit/7ee75784
             .replace(/[^\p{L}\p{N}\s]/gu, '')
-            .trim();
+            .trim());
     };
     const specKeywords = [
         'remix',
@@ -2596,7 +2598,7 @@ export function getBestMatch(list, original, options = {}) {
     const normOriginalTitle = normalize(original.title);
     const normOriginalAuthor = normalize(original.author);
     const primaryTitleRaw = original.title
-        .replace(/\s*[\(\[][^\)\]]*[\)\]]/g, '')
+        .replace(/\s*[([][^)\]]*[)\]]/g, '')
         .split(/\s*[-–—|]\s*/)[0] || '';
     const normPrimaryTitle = normalize(primaryTitleRaw);
     const primaryWords = new Set(normPrimaryTitle.split(/\s+/).filter((w) => w.length > 0));
@@ -2606,9 +2608,7 @@ export function getBestMatch(list, original, options = {}) {
         if (stripped.length >= 2)
             cleanTitleForWords = stripped;
     }
-    const originalWords = new Set(cleanTitleForWords
-        .split(/\s+/)
-        .filter((w) => w.length > 0));
+    const originalWords = new Set(cleanTitleForWords.split(/\s+/).filter((w) => w.length > 0));
     // Split multiple artists (e.g. "ぴーなた, 重音テト") to match individual artist aliases/channels.
     const originalArtists = original.author
         ? original.author
@@ -2649,7 +2649,7 @@ export function getBestMatch(list, original, options = {}) {
         const tags = [];
         for (const match of str
             .replace(standardTagPattern, '')
-            .matchAll(/[\(\[]([^\)\]]+)[\)\]]/g)) {
+            .matchAll(/[([]([^)\]]+)[)\]]/g)) {
             const tag = normalize(match[1] ?? '');
             if (!tag)
                 continue;
@@ -2813,8 +2813,7 @@ export function getBestMatch(list, original, options = {}) {
                 authorMatched = true;
             }
         }
-        const isEpisode = original.uri?.includes('/episode/') ||
-            original.uri?.includes('/chapter/');
+        const isEpisode = original.uri?.includes('/episode/') || original.uri?.includes('/chapter/');
         if (targetDuration > 0) {
             const diff = Math.abs(item.info.length - targetDuration);
             if (diff <= allowedDiff) {

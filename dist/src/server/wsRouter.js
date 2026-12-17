@@ -179,8 +179,7 @@ function _handleGatewayUpgrade(context, request, socket, head, pathname, clientA
     }
     const voiceMatch = pathname.match(VOICE_PATH_RE);
     const isMainWs = pathname === '/v4/websocket';
-    if (context.options.playback.disablePlayers &&
-        (isMainWs || voiceMatch)) {
+    if (context.options.playback.disablePlayers && (isMainWs || voiceMatch)) {
         reject(404, 'Not Found', 'Discord players are disabled on this server.');
         return;
     }

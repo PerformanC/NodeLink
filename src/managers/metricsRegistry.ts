@@ -60,7 +60,7 @@ class Family<T> {
     if (!sample) {
       sample = {
         labels: Object.fromEntries(
-          this.labelNames.map((name, index) => [name, values[index]!])
+          this.labelNames.map((name, index) => [name, values[index] ?? ''])
         ),
         value: initial()
       }
@@ -280,16 +280,18 @@ function registerRuntimeMetrics(registry: MetricsRegistry) {
     'nodejs_eventloop_lag_seconds',
     'Lag of event loop in seconds.'
   )
-  const delays = [
-    ['min', 'The minimum recorded event loop delay.'],
-    ['max', 'The maximum recorded event loop delay.'],
-    ['mean', 'The mean of the recorded event loop delays.'],
-    ['stddev', 'The standard deviation of the recorded event loop delays.'],
-    ['p50', 'The 50th percentile of the recorded event loop delays.'],
-    ['p90', 'The 90th percentile of the recorded event loop delays.'],
-    ['p99', 'The 99th percentile of the recorded event loop delays.']
-  ].map(([suffix, help]) =>
-    gauge(`nodejs_eventloop_lag_${suffix}_seconds`, help!)
+  const delays = (
+    [
+      ['min', 'The minimum recorded event loop delay.'],
+      ['max', 'The maximum recorded event loop delay.'],
+      ['mean', 'The mean of the recorded event loop delays.'],
+      ['stddev', 'The standard deviation of the recorded event loop delays.'],
+      ['p50', 'The 50th percentile of the recorded event loop delays.'],
+      ['p90', 'The 90th percentile of the recorded event loop delays.'],
+      ['p99', 'The 99th percentile of the recorded event loop delays.']
+    ] as const
+  ).map(([suffix, help]) =>
+    gauge(`nodejs_eventloop_lag_${suffix}_seconds`, help)
   )
   const eventLoop = monitorEventLoopDelay({ resolution: 10 })
   eventLoop.enable()
@@ -348,16 +350,13 @@ function registerRuntimeMetrics(registry: MetricsRegistry) {
       ['space']
     )
   )
-  const [major, minor, patch] = process.versions.node.split('.')
+  const [major = '', minor = '', patch = ''] = process.versions.node.split('.')
   gauge('nodejs_version_info', 'Node.js version info.', [
     'version',
     'major',
     'minor',
     'patch'
-  ]).set(
-    { version: process.version, major: major!, minor: minor!, patch: patch! },
-    1
-  )
+  ]).set({ version: process.version, major, minor, patch }, 1)
   const gc = registry.histogram(
     {
       name: 'nodejs_gc_duration_seconds',

@@ -34,7 +34,7 @@ class Family {
         let sample = this.series.get(key);
         if (!sample) {
             sample = {
-                labels: Object.fromEntries(this.labelNames.map((name, index) => [name, values[index]])),
+                labels: Object.fromEntries(this.labelNames.map((name, index) => [name, values[index] ?? ''])),
                 value: initial()
             };
             this.series.set(key, sample);
@@ -221,13 +221,13 @@ function registerRuntimeMetrics(registry) {
     const heapUsed = gauge('nodejs_heap_size_used_bytes', 'Process heap size used from Node.js in bytes.');
     const external = gauge('nodejs_external_memory_bytes', 'Node.js external memory size in bytes.');
     const heapSpaces = ['total', 'used', 'available'].map((kind) => gauge(`nodejs_heap_space_size_${kind}_bytes`, `Process heap space size ${kind} from Node.js in bytes.`, ['space']));
-    const [major, minor, patch] = process.versions.node.split('.');
+    const [major = '', minor = '', patch = ''] = process.versions.node.split('.');
     gauge('nodejs_version_info', 'Node.js version info.', [
         'version',
         'major',
         'minor',
         'patch'
-    ]).set({ version: process.version, major: major, minor: minor, patch: patch }, 1);
+    ]).set({ version: process.version, major, minor, patch }, 1);
     const gc = registry.histogram({
         name: 'nodejs_gc_duration_seconds',
         help: 'Garbage collection duration by kind, one of major, minor, incremental or weakcb.',

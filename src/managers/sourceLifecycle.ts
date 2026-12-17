@@ -150,7 +150,8 @@ export class SourceLifecycle {
     if (!slot.pending) {
       if (!speculative && this.queue.length >= this.maxPending)
         throw new Error('Source preparation queue is full')
-      const { promise, resolve, reject } = Promise.withResolvers<SourceInstance>()
+      const { promise, resolve, reject } =
+        Promise.withResolvers<SourceInstance>()
       // Prevent unhandled rejections if all waiters abort before settlement.
       promise.catch(() => {})
       slot.pending = promise

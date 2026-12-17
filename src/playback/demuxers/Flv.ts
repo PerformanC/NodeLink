@@ -13,9 +13,7 @@ const STATE_TAG_HEADER = 1
 const STATE_TAG_BODY = 2
 
 type FlvParserState =
-  | typeof STATE_HEADER
-  | typeof STATE_TAG_HEADER
-  | typeof STATE_TAG_BODY
+  typeof STATE_HEADER | typeof STATE_TAG_HEADER | typeof STATE_TAG_BODY
 
 const TAG_TYPE_AUDIO = 8
 const BUFFER_SIZE = 2 * 1024 * 1024 // 2MB

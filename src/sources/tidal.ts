@@ -647,7 +647,9 @@ export default class TidalSource {
           type: 'album',
           identifier: id,
           url: `https://tidal.com/album/${id}`,
-          artworkUrl: albumCover ? this.buildImageUrl(albumCover, '1280x1280') : null,
+          artworkUrl: albumCover
+            ? this.buildImageUrl(albumCover, '1280x1280')
+            : null,
           author: this.asString(albumArtist?.name) ?? '',
           authorUrl: this.asString(albumArtist?.url) ?? null,
           totalTracks: this.asNumber(albumData.numberOfTracks) ?? tracks.length,

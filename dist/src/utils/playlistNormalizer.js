@@ -311,7 +311,9 @@ export function buildPlaylistInfo(rawInfo = {}, pluginInfo = {}, tracks = [], co
         totalDuration = loadedDuration;
     }
     // 14. isAlbum
-    const collectionType = typeof pluginInfo.type === 'string' ? pluginInfo.type.toLowerCase().trim() : '';
+    const collectionType = typeof pluginInfo.type === 'string'
+        ? pluginInfo.type.toLowerCase().trim()
+        : '';
     let isAlbum = false;
     if (typeof rawInfo.isAlbum === 'boolean') {
         isAlbum = rawInfo.isAlbum;

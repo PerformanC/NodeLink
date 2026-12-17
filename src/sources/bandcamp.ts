@@ -369,7 +369,8 @@ export default class BandcampSource {
 
         const rawTralbum = tralbum as unknown as Record<string, unknown>
         const rawCurrent = (tralbum.current ?? {}) as Record<string, unknown>
-        const isAlbum = rawCurrent.type === 'album' || rawTralbum.item_type === 'album'
+        const isAlbum =
+          rawCurrent.type === 'album' || rawTralbum.item_type === 'album'
         const playlist: PlaylistData = {
           info: {
             name:
@@ -510,8 +511,7 @@ export default class BandcampSource {
         author: this.normalizeText(firstPage.attribution?.name),
         totalTracks: firstPage.tracksSummary?.totalCount ?? tracks.length,
         isPartial:
-          (firstPage.tracksSummary?.totalCount ?? tracks.length) >
-          tracks.length
+          (firstPage.tracksSummary?.totalCount ?? tracks.length) > tracks.length
       },
       tracks
     }

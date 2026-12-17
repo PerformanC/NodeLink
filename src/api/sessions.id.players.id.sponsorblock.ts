@@ -200,7 +200,12 @@ async function handleSponsorBlockUpdate(
       const body = req.body as Partial<PlayerSponsorBlockState>
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
         sendErrorResponse(
-          req, res, 400, 'Bad Request', 'Invalid body', req.url || ''
+          req,
+          res,
+          400,
+          'Bad Request',
+          'Invalid body',
+          req.url || ''
         )
         return
       }
@@ -214,7 +219,12 @@ async function handleSponsorBlockUpdate(
       const body = req.body as { segments: SponsorBlockSegment[] }
       if (!Array.isArray(body?.segments)) {
         sendErrorResponse(
-          req, res, 400, 'Bad Request', 'Invalid segments array', req.url || ''
+          req,
+          res,
+          400,
+          'Bad Request',
+          'Invalid segments array',
+          req.url || ''
         )
         return
       }

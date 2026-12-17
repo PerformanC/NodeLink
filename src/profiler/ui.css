@@ -545,17 +545,6 @@ body {
   letter-spacing: 0.1px;
   min-width: 0;
 }
-.legend-chip.detail > span {
-  display: grid;
-  gap: 1px;
-  line-height: 1.1;
-}
-.legend-chip.detail b {
-  font-size: 11px;
-  color: #dff4ff;
-  font-weight: 600;
-  letter-spacing: 0.1px;
-}
 .legend-chip.detail small {
   font-size: 10px;
   color: #89a4ba;
@@ -1067,12 +1056,6 @@ th {
   font-size: 10px;
   color: #d6e5f4;
 }
-.track-time span:first-child {
-  color: #8ea3b5;
-  text-transform: uppercase;
-  letter-spacing: 0.6px;
-  font-size: 10px;
-}
 .status {
   border-radius: 999px;
   padding: 1px 8px;
@@ -1408,6 +1391,23 @@ th {
   letter-spacing: 0.5px;
   font-family: "JetBrains Mono", monospace;
 }
+.legend-chip.detail > span {
+  display: grid;
+  gap: 1px;
+  line-height: 1.1;
+}
+.legend-chip.detail b {
+  font-size: 11px;
+  color: #dff4ff;
+  font-weight: 600;
+  letter-spacing: 0.1px;
+}
+.track-time span:first-child {
+  color: #8ea3b5;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  font-size: 10px;
+}
 .socket-card,
 .socket-total {
   display: grid;
@@ -1503,11 +1503,6 @@ th {
   grid-template-columns: repeat(auto-fit, minmax(245px, 1fr));
   gap: 10px;
 }
-.group-summary .tag {
-  border-color: #2f4f69;
-  background: #0b1118;
-  color: #e2f1ff;
-}
 .group-card {
   border: 1px solid #27445f;
   border-radius: 10px;
@@ -1599,9 +1594,6 @@ th {
 #allocSites.list-scroll {
   max-height: 420px;
 }
-.muted {
-  color: var(--muted);
-}
 .tag {
   display: inline-flex;
   align-items: center;
@@ -1614,6 +1606,11 @@ th {
   vertical-align: middle;
   max-width: 100%;
   overflow-wrap: anywhere;
+}
+.group-summary .tag {
+  border-color: #2f4f69;
+  background: #0b1118;
+  color: #e2f1ff;
 }
 .callsite {
   color: #67e8f9;

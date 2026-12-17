@@ -168,7 +168,7 @@ export default class BaseCacheManager {
                         const result = insert.run(key, JSON.stringify(entry.value), entry.createdAt, entry.updatedAt, entry.expiresAt);
                         migrated += Number(result.changes);
                     }
-                    logger('info', this.cacheName, 'Migrated ' + migrated + ' legacy cache entries.');
+                    logger('info', this.cacheName, `Migrated ${migrated} legacy cache entries.`);
                 }
                 db.exec('COMMIT');
             }

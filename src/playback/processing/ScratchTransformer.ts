@@ -5,12 +5,7 @@ import { Transform, type TransformCallback } from 'node:stream'
  * Supported scratch movement styles.
  */
 export type ScratchStyle =
-  | 'wash'
-  | 'backspin'
-  | 'baby'
-  | 'start'
-  | 'stop'
-  | 'random'
+  'wash' | 'backspin' | 'baby' | 'start' | 'stop' | 'random'
 
 /**
  * Internal state for an active scratch effect.

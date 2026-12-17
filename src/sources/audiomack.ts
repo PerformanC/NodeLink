@@ -45,14 +45,7 @@ type OAuthParamValue = string | number | boolean
  * Normalized container format returned by the Audiomack stream resolver.
  */
 type AudiomackFormat =
-  | 'aac'
-  | 'flac'
-  | 'flv'
-  | 'm4a'
-  | 'mp3'
-  | 'ogg'
-  | 'wav'
-  | 'webm'
+  'aac' | 'flac' | 'flv' | 'm4a' | 'mp3' | 'ogg' | 'wav' | 'webm'
 
 /**
  * Minimal Audiomack uploader information used by this source.

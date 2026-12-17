@@ -236,11 +236,7 @@ export interface JioSaavnWebApiGetResponse {
  * @public
  */
 export type JioSaavnUrlType =
-  | 'album'
-  | 'featured'
-  | 'song'
-  | 's/playlist'
-  | 'artist'
+  'album' | 'featured' | 'song' | 's/playlist' | 'artist'
 
 /**
  * Regex group payload extracted from JioSaavn URLs.
@@ -404,13 +400,11 @@ export interface JioSaavnDecodedTrack extends TrackInfo {}
  * @public
  */
 export type JioSaavnTrackUrlResult =
-  | TrackUrlResult
-  | { exception: JioSaavnException }
+  TrackUrlResult | { exception: JioSaavnException }
 
 /**
  * Stream loading result payload returned by JioSaavn `loadStream`.
  * @public
  */
 export type JioSaavnLoadStreamResult =
-  | TrackStreamResult
-  | { exception: JioSaavnException }
+  TrackStreamResult | { exception: JioSaavnException }

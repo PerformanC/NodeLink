@@ -1626,7 +1626,10 @@ class AACDecoderStream extends Transform {
     this.isConfigured = false
     this.ringBuffer = audioSpecificConfig
       ? null
-      : (new RingBuffer(AAC_BUFFER_SIZE, 64 * 1024) as unknown as RingBufferLike)
+      : (new RingBuffer(
+          AAC_BUFFER_SIZE,
+          64 * 1024
+        ) as unknown as RingBufferLike)
     this.resamplingQuality = options.resamplingQuality || 'fastest'
 
     const decoder = this.decoder

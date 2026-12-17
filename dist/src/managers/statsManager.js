@@ -745,8 +745,8 @@ export default class StatsManager {
     _sanitizeEndpoint(endpoint) {
         if (!endpoint || typeof endpoint !== 'string')
             return 'unknown';
-        const sanitized = endpoint
-            .split(/[?#]/, 1)[0]
+        const [path = ''] = endpoint.split(/[?#]/, 1);
+        const sanitized = path
             .replace(/\/sessions\/[A-Za-z0-9]+/g, '/sessions/:sessionId')
             .replace(/\/players\/[0-9]+/g, '/players/:guildId')
             .replace(/\/tracks\/[A-Za-z0-9_-]+/g, '/tracks/:identifier');

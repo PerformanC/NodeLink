@@ -12,6 +12,7 @@ import {
 } from './sourceLifecycle.ts'
 
 export type { SourceLifecycleOptions }
+
 import type {
   NodelinkConfig,
   SourcesRegistry
@@ -38,8 +39,8 @@ import type {
   SourceTestCase,
   SourceTestMatcher
 } from '../typings/sources/test.types.ts'
-import { getBestMatch, logger } from '../utils.ts'
 import { normalizePlaylistResult } from '../utils/playlistNormalizer.ts'
+import { getBestMatch, logger } from '../utils.ts'
 
 /**
  * Context object required by the SourcesManager for operation.
@@ -222,8 +223,8 @@ export default class SourcesManager implements SourceManagerLike {
       const create = async (): Promise<SourceInstance> => {
         const stem = name === 'youtube' ? 'youtube/YouTube' : name
         const candidates = [
-          path.join(sourcesDir, stem + '.ts'),
-          path.join(sourcesDir, stem + '.js')
+          path.join(sourcesDir, `${stem}.ts`),
+          path.join(sourcesDir, `${stem}.js`)
         ]
         let file: string | undefined
         for (const candidate of candidates) {
@@ -435,7 +436,7 @@ export default class SourcesManager implements SourceManagerLike {
   }
 
   /** Runs one bounded, declarative source test without downloading or decoding audio. */
-  public async runHealthProbe(sourceName: string): Promise<void | false> {
+  public async runHealthProbe(sourceName: string): Promise<undefined | false> {
     const instance = this.sources.get(sourceName)
     if (!instance) {
       this.lifecycle?.skipProbe()

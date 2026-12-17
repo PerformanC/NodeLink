@@ -25,9 +25,16 @@ const GENERIC_YOUTUBE_DESCRIPTIONS = [
  */
 export function isGenericDescription(desc: string | null | undefined): boolean {
   if (!desc || typeof desc !== 'string') return true
-  const normalized = desc.trim().toLowerCase().replace(/[.\s]+$/, '')
-  return GENERIC_YOUTUBE_DESCRIPTIONS.some((generic) =>
-    normalized === generic || normalized.includes('share your videos with friends, family, and the world')
+  const normalized = desc
+    .trim()
+    .toLowerCase()
+    .replace(/[.\s]+$/, '')
+  return GENERIC_YOUTUBE_DESCRIPTIONS.some(
+    (generic) =>
+      normalized === generic ||
+      normalized.includes(
+        'share your videos with friends, family, and the world'
+      )
   )
 }
 
@@ -73,11 +80,16 @@ function extractThumbnail(html: string): string {
 /**
  * Reads `og:description` or meta description from the HTML.
  */
-function extractDescriptionFromHtml(html: string): string {
+function _extractDescriptionFromHtml(html: string): string {
   const metaTags = html.match(/<meta\b[^>]*>/gi) ?? []
 
   for (const tag of metaTags) {
-    if (!/\b(?:property=["']og:description["']|name=["']description["'])/i.test(tag)) continue
+    if (
+      !/\b(?:property=["']og:description["']|name=["']description["'])/i.test(
+        tag
+      )
+    )
+      continue
 
     const content = tag.match(/\bcontent=["']([^"']+)["']/i)?.[1]
     if (!content) continue
@@ -168,7 +180,9 @@ export function parsePlaylistMeta(html: string): YouTubePlaylistMeta {
           sidebar?.videoOwner?.videoOwnerRenderer?.navigationEndpoint
             ?.commandMetadata?.webCommandMetadata?.url
         if (typeof navUrl === 'string' && navUrl) {
-          authorUrl = navUrl.startsWith('/') ? `https://www.youtube.com${navUrl}` : navUrl
+          authorUrl = navUrl.startsWith('/')
+            ? `https://www.youtube.com${navUrl}`
+            : navUrl
         }
       }
 
@@ -196,7 +210,9 @@ export function parsePlaylistMeta(html: string): YouTubePlaylistMeta {
           header?.ownerText?.runs?.[0]?.navigationEndpoint?.commandMetadata
             ?.webCommandMetadata?.url
         if (typeof navUrl === 'string' && navUrl) {
-          authorUrl = navUrl.startsWith('/') ? `https://www.youtube.com${navUrl}` : navUrl
+          authorUrl = navUrl.startsWith('/')
+            ? `https://www.youtube.com${navUrl}`
+            : navUrl
         }
 
         // For YouTube Music albums, ownerText may be missing, but subtitle contains e.g. "Artist • Album"
@@ -211,16 +227,19 @@ export function parsePlaylistMeta(html: string): YouTubePlaylistMeta {
         }
       }
 
-      const primarySidebar = findKey(data, 'playlistSidebarPrimaryInfoRenderer') as
+      const primarySidebar = findKey(
+        data,
+        'playlistSidebarPrimaryInfoRenderer'
+      ) as
         | {
             description?: unknown
             stats?: unknown[]
           }
         | undefined
 
-
-
-      const statsArray = Array.isArray(primarySidebar?.stats) ? primarySidebar.stats : []
+      const statsArray = Array.isArray(primarySidebar?.stats)
+        ? primarySidebar.stats
+        : []
       for (const stat of statsArray) {
         const str = textOf(stat)
         const statMatch = str.match(/([\d,]+)\s*(?:video|track|song)s?/i)
@@ -236,7 +255,9 @@ export function parsePlaylistMeta(html: string): YouTubePlaylistMeta {
       if (totalTracks == null) {
         const header = (findKey(data, 'playlistHeaderRenderer') ??
           findKey(data, 'musicResponsiveHeaderRenderer') ??
-          findKey(data, 'musicDetailHeaderRenderer')) as Record<string, unknown> | undefined
+          findKey(data, 'musicDetailHeaderRenderer')) as
+          | Record<string, unknown>
+          | undefined
 
         const numVideos =
           textOf(header?.numVideosText) ||

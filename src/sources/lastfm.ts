@@ -645,7 +645,9 @@ export default class LastFMSource
   ): SourceResult {
     const container = payload?.tracks as Record<string, unknown> | undefined
     const rawTracks = container?.track || []
-    const tracks = this.buildTrackList(Array.isArray(rawTracks) ? rawTracks : [rawTracks])
+    const tracks = this.buildTrackList(
+      Array.isArray(rawTracks) ? rawTracks : [rawTracks]
+    )
     if (!tracks.length) return { loadType: 'empty', data: {} }
     return {
       loadType: 'playlist',

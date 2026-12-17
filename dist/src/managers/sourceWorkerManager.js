@@ -7,10 +7,10 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import v8 from 'node:v8';
-import { LoadStreamTransport } from './loadStreamTransport.js';
-import { splitWorkerExecArgv } from './workerExecArgv.js';
 import { logger } from '../utils.js';
 import { MAX_SOURCE_METADATA_BYTES, parsePositiveInt, readSourceFrames, SourceFrame, writeSourceFrame } from '../workers/sourceProtocol.js';
+import { LoadStreamTransport } from './loadStreamTransport.js';
+import { splitWorkerExecArgv } from './workerExecArgv.js';
 const __dirname = import.meta.dirname;
 class SourceWorkerExitedError extends Error {
 }
@@ -484,7 +484,7 @@ class SourceWorkerManager {
             socket?.destroy();
             this.workerLoads.delete(id);
             this.workerActiveTransports.delete(id);
-            const lost = new SourceWorkerExitedError('Source worker ' + id + ' exited');
+            const lost = new SourceWorkerExitedError(`Source worker ${id} exited`);
             for (const [requestId, request] of this.requests) {
                 if (request.workerId !== id)
                     continue;
@@ -512,7 +512,7 @@ class SourceWorkerManager {
         };
         child.once('exit', handleExit);
         child.on('error', (error) => {
-            logger('error', 'SourceCluster', 'Source process ' + id + ': ' + error.message);
+            logger('error', 'SourceCluster', `Source process ${id}: ${error.message}`);
             if (!child.pid)
                 handleExit();
         });
@@ -796,7 +796,7 @@ class SourceWorkerManager {
                 signal.addEventListener('abort', onAbort, { once: true });
                 request.detachAbort = () => signal.removeEventListener('abort', onAbort);
             }
-            request.timeout = setTimeout(() => this._failRequest(id, request, new Error('Source worker task ' + task + ' timed out'), 504, true), timeoutMs);
+            request.timeout = setTimeout(() => this._failRequest(id, request, new Error(`Source worker task ${task} timed out`), 504, true), timeoutMs);
             if (task !== 'sourceHealthProbe' && task !== 'cancelStreamTransport')
                 this._tryScaleUp();
         });

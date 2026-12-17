@@ -92,8 +92,7 @@ const URL_PATTERNS = {
     /^https?:\/\/(?:music\.)?(?:www\.)?youtube\.com\/watch\?(?:[^#]*&)?v=[\w-]+/,
 
   /** YouTube Music watch URL (music.youtube.com/watch?v=xxx) */
-  musicVideo:
-    /^https?:\/\/music\.youtube\.com\/watch\?(?:[^#]*&)?v=[\w-]+/,
+  musicVideo: /^https?:\/\/music\.youtube\.com\/watch\?(?:[^#]*&)?v=[\w-]+/,
 
   /** YouTube playlist URL (www.youtube.com/playlist?list=xxx) */
   playlist:

@@ -415,11 +415,7 @@ export type CreatePCMStreamFn = (
  * Levels of quality/speed for the internal resampler.
  */
 export type ResamplingQuality =
-  | 'best'
-  | 'medium'
-  | 'fastest'
-  | 'zero order holder'
-  | 'linear'
+  'best' | 'medium' | 'fastest' | 'zero order holder' | 'linear'
 
 /**
  * Representation of an audio tag extracted from an FLV container.

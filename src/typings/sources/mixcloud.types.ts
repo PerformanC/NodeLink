@@ -261,10 +261,7 @@ export interface MixcloudPlaylistLookupResponse {
  * @public
  */
 export type MixcloudUserCollectionType =
-  | 'uploads'
-  | 'favorites'
-  | 'listens'
-  | 'stream'
+  'uploads' | 'favorites' | 'listens' | 'stream'
 
 /**
  * User collection edge node payload.
@@ -506,8 +503,7 @@ export type MixcloudSourceResult =
  * @public
  */
 export type MixcloudLoadStreamResult =
-  | TrackStreamResult
-  | { exception: MixcloudErrorPayload }
+  TrackStreamResult | { exception: MixcloudErrorPayload }
 
 /**
  * Regex groups extracted for track URLs.

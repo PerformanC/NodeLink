@@ -16,12 +16,7 @@ export type ServerEngine = 'default' | 'bun'
  * @public
  */
 export type JsonValue =
-  | string
-  | number
-  | boolean
-  | null
-  | { [key: string]: JsonValue }
-  | JsonValue[]
+  string | number | boolean | null | { [key: string]: JsonValue } | JsonValue[]
 
 /**
  * Threshold configuration for a specific rolling time window.

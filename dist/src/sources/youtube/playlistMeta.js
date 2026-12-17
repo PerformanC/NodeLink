@@ -10,8 +10,12 @@ const GENERIC_YOUTUBE_DESCRIPTIONS = [
 export function isGenericDescription(desc) {
     if (!desc || typeof desc !== 'string')
         return true;
-    const normalized = desc.trim().toLowerCase().replace(/[.\s]+$/, '');
-    return GENERIC_YOUTUBE_DESCRIPTIONS.some((generic) => normalized === generic || normalized.includes('share your videos with friends, family, and the world'));
+    const normalized = desc
+        .trim()
+        .toLowerCase()
+        .replace(/[.\s]+$/, '');
+    return GENERIC_YOUTUBE_DESCRIPTIONS.some((generic) => normalized === generic ||
+        normalized.includes('share your videos with friends, family, and the world'));
 }
 const HTML_ENTITIES = {
     '&amp;': '&',
@@ -47,7 +51,7 @@ function extractThumbnail(html) {
 /**
  * Reads `og:description` or meta description from the HTML.
  */
-function extractDescriptionFromHtml(html) {
+function _extractDescriptionFromHtml(html) {
     const metaTags = html.match(/<meta\b[^>]*>/gi) ?? [];
     for (const tag of metaTags) {
         if (!/\b(?:property=["']og:description["']|name=["']description["'])/i.test(tag))
@@ -116,7 +120,9 @@ export function parsePlaylistMeta(html) {
                 const navUrl = sidebar?.videoOwner?.videoOwnerRenderer?.navigationEndpoint
                     ?.commandMetadata?.webCommandMetadata?.url;
                 if (typeof navUrl === 'string' && navUrl) {
-                    authorUrl = navUrl.startsWith('/') ? `https://www.youtube.com${navUrl}` : navUrl;
+                    authorUrl = navUrl.startsWith('/')
+                        ? `https://www.youtube.com${navUrl}`
+                        : navUrl;
                 }
             }
             if (!author) {
@@ -126,7 +132,9 @@ export function parsePlaylistMeta(html) {
                     header?.ownerText?.runs?.[0]?.navigationEndpoint?.commandMetadata
                         ?.webCommandMetadata?.url;
                 if (typeof navUrl === 'string' && navUrl) {
-                    authorUrl = navUrl.startsWith('/') ? `https://www.youtube.com${navUrl}` : navUrl;
+                    authorUrl = navUrl.startsWith('/')
+                        ? `https://www.youtube.com${navUrl}`
+                        : navUrl;
                 }
                 // For YouTube Music albums, ownerText may be missing, but subtitle contains e.g. "Artist • Album"
                 if (!author && header?.subtitle) {
@@ -140,7 +148,9 @@ export function parsePlaylistMeta(html) {
                 }
             }
             const primarySidebar = findKey(data, 'playlistSidebarPrimaryInfoRenderer');
-            const statsArray = Array.isArray(primarySidebar?.stats) ? primarySidebar.stats : [];
+            const statsArray = Array.isArray(primarySidebar?.stats)
+                ? primarySidebar.stats
+                : [];
             for (const stat of statsArray) {
                 const str = textOf(stat);
                 const statMatch = str.match(/([\d,]+)\s*(?:video|track|song)s?/i);

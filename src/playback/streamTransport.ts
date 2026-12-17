@@ -146,8 +146,7 @@ export function encodeRecord(
 
 export function encodeErrorRecord(errorCode: number, message: string): Buffer {
   const msgBytes = Buffer.from(message || 'Stream error', 'utf8')
-  const clipped =
-    msgBytes.length > 4096 ? msgBytes.subarray(0, 4096) : msgBytes
+  const clipped = msgBytes.length > 4096 ? msgBytes.subarray(0, 4096) : msgBytes
   const payload = Buffer.allocUnsafe(2 + clipped.length)
   payload.writeUInt16BE(errorCode & 0xffff, 0)
   clipped.copy(payload, 2)
@@ -199,7 +198,9 @@ export class StreamTransportParser {
   public push(chunk: Buffer): void {
     if (this.errored || chunk.length === 0) return
     if (this.terminalRecordReceived) {
-      this._fail(new StreamProtocolError('Trailing bytes after terminal record'))
+      this._fail(
+        new StreamProtocolError('Trailing bytes after terminal record')
+      )
       return
     }
 
@@ -218,7 +219,9 @@ export class StreamTransportParser {
         }
         if (this.bufferedBytes < STREAM_HANDSHAKE_SIZE) return
 
-        const handshake = decodeHandshake(this._readBytes(STREAM_HANDSHAKE_SIZE))
+        const handshake = decodeHandshake(
+          this._readBytes(STREAM_HANDSHAKE_SIZE)
+        )
         if (!this.callbacks.onHandshake(handshake)) {
           this.errored = true
           this.reset()
@@ -764,11 +767,7 @@ export class StreamReserveBuffer extends Readable {
 }
 
 export type StreamRegistrationState =
-  | 'waiting'
-  | 'connected'
-  | 'ended'
-  | 'errored'
-  | 'cancelled'
+  'waiting' | 'connected' | 'ended' | 'errored' | 'cancelled'
 
 export interface StreamRegistration {
   readonly streamIdHex: string
@@ -847,7 +846,7 @@ export class StreamRegistry {
 
     entry.expiryTimer = setTimeout(() => {
       const current = this.entries.get(streamIdHex)
-      if (!current || current.state !== 'waiting') return
+      if (current?.state !== 'waiting') return
       this._invalidateToken(current)
       current.expiryTimer = null
       current.state = 'errored'
@@ -1785,9 +1784,7 @@ export class StreamTransportClient {
     if (this.cancelled || socket.destroyed || !socket.writable) {
       return Promise.resolve()
     }
-    return socket.write(frame)
-      ? Promise.resolve()
-      : this._waitForDrain(socket)
+    return socket.write(frame) ? Promise.resolve() : this._waitForDrain(socket)
   }
 
   private _waitForDrain(socket: net.Socket): Promise<void> {

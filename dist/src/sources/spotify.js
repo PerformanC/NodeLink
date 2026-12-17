@@ -1268,8 +1268,10 @@ export default class SpotifySource {
                     author = data.playlistV2.ownerV2?.data?.name?.trim() || '';
                     const rawOwner = data.playlistV2.ownerV2?.data;
                     const username = rawOwner?.username;
-                    authorUrl = username ? `https://open.spotify.com/user/${username}` : '';
-                    const rawPlaylist = data.playlistV2;
+                    authorUrl = username
+                        ? `https://open.spotify.com/user/${username}`
+                        : '';
+                    const _rawPlaylist = data.playlistV2;
                     thumbnail = this._pickLargestImage(data.playlistV2.images?.items?.[0]?.sources);
                     total = data.playlistV2.content?.totalCount || 0;
                     totalTracks = total;
@@ -1930,7 +1932,7 @@ export default class SpotifySource {
                     }
                     if (!best) {
                         const primaryTitle = track.title
-                            .replace(/\s*[\(\[][^\)\]]*[\)\]]/g, '')
+                            .replace(/\s*[([][^)\]]*[)\]]/g, '')
                             .trim();
                         if (primaryTitle && primaryTitle !== track.title) {
                             const primaryRes = await sm.searchWithDefault(primaryTitle);

@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { type ChildProcess, spawn } from 'node:child_process'
 import crypto from 'node:crypto'
 import { once } from 'node:events'
 import fs from 'node:fs'
@@ -14,10 +14,8 @@ import path from 'node:path'
 import v8 from 'node:v8'
 import type { StreamTransportConfig } from '../typings/config/config.types.ts'
 import type { SourceRuntimeSnapshot } from '../typings/sources/source.types.ts'
-import type { LoadStreamPayload } from '../typings/workers/worker.types.ts'
-import { LoadStreamTransport } from './loadStreamTransport.ts'
-import { splitWorkerExecArgv } from './workerExecArgv.ts'
 import type { SourceHealthMetricPayload } from '../typings/sources/sourceHealth.types.ts'
+import type { LoadStreamPayload } from '../typings/workers/worker.types.ts'
 import { logger } from '../utils.ts'
 import {
   MAX_SOURCE_METADATA_BYTES,
@@ -26,6 +24,8 @@ import {
   SourceFrame,
   writeSourceFrame
 } from '../workers/sourceProtocol.ts'
+import { LoadStreamTransport } from './loadStreamTransport.ts'
+import { splitWorkerExecArgv } from './workerExecArgv.ts'
 
 const __dirname = import.meta.dirname
 
@@ -741,9 +741,7 @@ class SourceWorkerManager {
       socket?.destroy()
       this.workerLoads.delete(id)
       this.workerActiveTransports.delete(id)
-      const lost = new SourceWorkerExitedError(
-        'Source worker ' + id + ' exited'
-      )
+      const lost = new SourceWorkerExitedError(`Source worker ${id} exited`)
       for (const [requestId, request] of this.requests) {
         if (request.workerId !== id) continue
         this._failRequest(requestId, request, lost, 503)
@@ -772,11 +770,7 @@ class SourceWorkerManager {
     }
     child.once('exit', handleExit)
     child.on('error', (error) => {
-      logger(
-        'error',
-        'SourceCluster',
-        'Source process ' + id + ': ' + error.message
-      )
+      logger('error', 'SourceCluster', `Source process ${id}: ${error.message}`)
       if (!child.pid) handleExit()
     })
   }
@@ -801,7 +795,7 @@ class SourceWorkerManager {
   }
 
   /** Runs a lightweight declarative health case on an available source worker. */
-  async runHealthProbe(sourceName: string): Promise<void | false> {
+  async runHealthProbe(sourceName: string): Promise<undefined | false> {
     const worker = this.leastLoadedWorker(
       this.workers.filter((candidate) =>
         candidate.healthSources.has(sourceName)
@@ -1149,7 +1143,7 @@ class SourceWorkerManager {
           this._failRequest(
             id,
             request,
-            new Error('Source worker task ' + task + ' timed out'),
+            new Error(`Source worker task ${task} timed out`),
             504,
             true
           ),

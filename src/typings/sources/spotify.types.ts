@@ -148,7 +148,7 @@ export interface SpotifyPlaylist {
   /** Name of the playlist. */
   name: string
   /** Owner information. */
-  owner: { display_name?: string }
+  owner: { display_name?: string; external_urls?: { spotify?: string } }
   /** Playlist cover images. */
   images: Array<{ url: string }>
   /** External URLs for the playlist. */

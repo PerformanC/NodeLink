@@ -20,6 +20,9 @@ interface AppleMusicAttributes {
   name?: string
   /** The name of the artist or curator. */
   artistName?: string
+  artistUrl?: string
+  releaseDate?: string
+  lastModifiedDate?: string
   /** The curator name specifically for playlists. */
   curatorName?: string
   /** The canonical Apple Music URL for the resource. */
@@ -587,9 +590,9 @@ export default class AppleMusicSource implements SourceInstance {
             `https://music.apple.com/${country}/album/${id}`,
           artworkUrl: this.parseArtwork(album.attributes?.artwork) || '',
           author: album.attributes?.artistName?.trim() || '',
-          authorUrl: (album.attributes as any)?.artistUrl || null,
+          authorUrl: album.attributes?.artistUrl || null,
           isAlbum: true,
-          createdAt: (album.attributes as any)?.releaseDate || null,
+          createdAt: album.attributes?.releaseDate || null,
           totalTracks: album.attributes?.trackCount ?? tracks.length,
           isPartial:
             (album.attributes?.trackCount ?? tracks.length) > tracks.length
@@ -635,7 +638,7 @@ export default class AppleMusicSource implements SourceInstance {
             `https://music.apple.com/${country}/playlist/${id}`,
           artworkUrl: this.parseArtwork(playlist.attributes?.artwork) || '',
           author: playlist.attributes?.curatorName?.trim() || '',
-          updatedAt: (playlist.attributes as any)?.lastModifiedDate || null,
+          updatedAt: playlist.attributes?.lastModifiedDate || null,
           totalTracks:
             playlist.relationships?.tracks?.meta?.total ?? tracks.length,
           isPartial:

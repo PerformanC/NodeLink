@@ -493,7 +493,7 @@ export default class JioSaavnSource {
                 ? parseInt(rawCount.trim(), 10)
                 : null;
         const limit = type === 'artist' ? this.artistLoadLimit : this.playlistLoadLimit;
-        let isPartial = undefined;
+        let isPartial;
         let totalTracks = null;
         if (upstreamTotal !== null) {
             totalTracks = upstreamTotal;

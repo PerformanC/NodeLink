@@ -10,8 +10,8 @@ import type {
   LoadTracksTarget,
   LoadTracksWorkerRequest
 } from '../typings/api/loadTracks.types.ts'
-import { logger, sendErrorResponse } from '../utils.ts'
 import { normalizePlaylistResult } from '../utils/playlistNormalizer.ts'
+import { logger, sendErrorResponse } from '../utils.ts'
 import { validator } from '../validators.ts'
 
 /**

@@ -1382,9 +1382,7 @@ export default class SpotifySource implements SourceInstance {
           authorUrl = artistUri
             ? `https://open.spotify.com/artist/${artistUri.split(':').pop()}`
             : ''
-          thumbnail = this._pickLargestImage(
-            data.albumUnion.coverArt?.sources
-          )
+          thumbnail = this._pickLargestImage(data.albumUnion.coverArt?.sources)
           const rawDate = rawAlbum.date as { isoString?: string } | undefined
           releaseDate = rawDate?.isoString || ''
         }
@@ -1542,8 +1540,13 @@ export default class SpotifySource implements SourceInstance {
             | Record<string, unknown>
             | undefined
           const username = rawOwner?.username as string | undefined
-          authorUrl = username ? `https://open.spotify.com/user/${username}` : ''
-          const rawPlaylist = data.playlistV2 as unknown as Record<string, unknown>
+          authorUrl = username
+            ? `https://open.spotify.com/user/${username}`
+            : ''
+          const _rawPlaylist = data.playlistV2 as unknown as Record<
+            string,
+            unknown
+          >
           thumbnail = this._pickLargestImage(
             data.playlistV2.images?.items?.[0]?.sources
           )
@@ -1581,12 +1584,14 @@ export default class SpotifySource implements SourceInstance {
     }
 
     const metaRes = await this._apiRequest<
-      Pick<SpotifyPlaylist, 'name' | 'owner' | 'images'> & { description?: string }
+      Pick<SpotifyPlaylist, 'name' | 'owner' | 'images'> & {
+        description?: string
+      }
     >(`/playlists/${id}?market=${this.market}`)
     if (metaRes) {
       name = metaRes.name
       author = metaRes.owner?.display_name?.trim() || author
-      authorUrl = (metaRes.owner as any)?.external_urls?.spotify || authorUrl
+      authorUrl = metaRes.owner?.external_urls?.spotify || authorUrl
       thumbnail = metaRes.images?.[0]?.url || thumbnail
     }
 
@@ -2324,7 +2329,7 @@ export default class SpotifySource implements SourceInstance {
           }
           if (!best) {
             const primaryTitle = track.title
-              .replace(/\s*[\(\[][^\)\]]*[\)\]]/g, '')
+              .replace(/\s*[([][^)\]]*[)\]]/g, '')
               .trim()
             if (primaryTitle && primaryTitle !== track.title) {
               const primaryRes = await sm.searchWithDefault(primaryTitle)

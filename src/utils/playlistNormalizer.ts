@@ -11,7 +11,6 @@
 import type {
   NormalizedPlaylistInfo,
   PlaylistData,
-  PlaylistInfo,
   PlaylistPluginInfo,
   RawPlaylistData,
   RawPlaylistInfo,
@@ -109,16 +108,24 @@ export function extractIdentifierFromUrl(
 
   // Apple Music: /playlist/... or /album/...
   const appleMatch =
-    url.match(/music\.apple\.com\/[^/]+\/(?:playlist|album)\/[^/]+\/([a-zA-Z0-9._-]+)/i) ??
-    url.match(/music\.apple\.com\/[^/]+\/(?:playlist|album)\/([a-zA-Z0-9._-]+)/i)
+    url.match(
+      /music\.apple\.com\/[^/]+\/(?:playlist|album)\/[^/]+\/([a-zA-Z0-9._-]+)/i
+    ) ??
+    url.match(
+      /music\.apple\.com\/[^/]+\/(?:playlist|album)\/([a-zA-Z0-9._-]+)/i
+    )
   if (appleMatch?.[1]) return appleMatch[1]
 
   // Deezer: /playlist/... or /album/...
-  const deezerMatch = url.match(/deezer\.com\/(?:[a-z]{2}\/)?(?:playlist|album)\/(\d+)/i)
+  const deezerMatch = url.match(
+    /deezer\.com\/(?:[a-z]{2}\/)?(?:playlist|album)\/(\d+)/i
+  )
   if (deezerMatch?.[1]) return deezerMatch[1]
 
   // Tidal: /playlist/... or /album/...
-  const tidalMatch = url.match(/tidal\.com\/(?:browse\/)?(?:playlist|album)\/([a-zA-Z0-9-]+)/i)
+  const tidalMatch = url.match(
+    /tidal\.com\/(?:browse\/)?(?:playlist|album)\/([a-zA-Z0-9-]+)/i
+  )
   if (tidalMatch?.[1]) return tidalMatch[1]
 
   // SoundCloud: /sets/...
@@ -305,12 +312,10 @@ export function buildPlaylistInfo(
   const isConfirmedComplete =
     !isConfirmedPartial &&
     !isExplicitlyUnknownTotal &&
-    (
-      (totalTracksRaw !== null && totalTracksRaw <= loadedTracks) ||
+    ((totalTracksRaw !== null && totalTracksRaw <= loadedTracks) ||
       rawInfo.isPartial === false ||
       pluginInfo.isPartial === false ||
-      (loadedTracks === 0 && !hasExplicitNullTotal)
-    )
+      (loadedTracks === 0 && !hasExplicitNullTotal))
 
   const isPartial = isConfirmedPartial
 
@@ -377,7 +382,9 @@ export function buildPlaylistInfo(
 
   // 14. isAlbum
   const collectionType =
-    typeof pluginInfo.type === 'string' ? pluginInfo.type.toLowerCase().trim() : ''
+    typeof pluginInfo.type === 'string'
+      ? pluginInfo.type.toLowerCase().trim()
+      : ''
 
   let isAlbum = false
   if (typeof rawInfo.isAlbum === 'boolean') {
@@ -407,7 +414,9 @@ export function buildPlaylistInfo(
   for (const track of tracks) {
     const trackRecord = track as unknown as Record<string, unknown>
     const infoRecord = trackRecord.info as Record<string, unknown> | undefined
-    const pluginRecord = trackRecord.pluginInfo as Record<string, unknown> | undefined
+    const pluginRecord = trackRecord.pluginInfo as
+      | Record<string, unknown>
+      | undefined
 
     const trackExplicit =
       typeof infoRecord?.isExplicit === 'boolean'
@@ -514,12 +523,7 @@ export function normalizePlaylistData(
 
   delete (rawInfo as Record<string, unknown>).description
 
-  const normalizedInfo = buildPlaylistInfo(
-    rawInfo,
-    pluginInfo,
-    tracks,
-    context
-  )
+  const normalizedInfo = buildPlaylistInfo(rawInfo, pluginInfo, tracks, context)
 
   data.info = normalizedInfo
   data.pluginInfo = pluginInfo

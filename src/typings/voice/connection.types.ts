@@ -3,11 +3,7 @@
  * @public
  */
 export type ConnectionStatus =
-  | 'unknown'
-  | 'good'
-  | 'average'
-  | 'bad'
-  | 'disconnected'
+  'unknown' | 'good' | 'average' | 'bad' | 'disconnected'
 
 /**
  * Download speed metrics.

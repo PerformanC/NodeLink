@@ -614,7 +614,7 @@ export class StreamRegistry {
         };
         entry.expiryTimer = setTimeout(() => {
             const current = this.entries.get(streamIdHex);
-            if (!current || current.state !== 'waiting')
+            if (current?.state !== 'waiting')
                 return;
             this._invalidateToken(current);
             current.expiryTimer = null;
@@ -1389,9 +1389,7 @@ export class StreamTransportClient {
         if (this.cancelled || socket.destroyed || !socket.writable) {
             return Promise.resolve();
         }
-        return socket.write(frame)
-            ? Promise.resolve()
-            : this._waitForDrain(socket);
+        return socket.write(frame) ? Promise.resolve() : this._waitForDrain(socket);
     }
     _waitForDrain(socket) {
         if (this.cancelled || socket.destroyed || !socket.writable) {

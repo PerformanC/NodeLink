@@ -760,7 +760,7 @@ export default class PandoraSource implements SourceInstance {
       null
 
     let totalTracks: number | null = null
-    let isPartial: boolean | undefined = undefined
+    let isPartial: boolean | undefined
 
     if (rawTotalNum !== null) {
       totalTracks = rawTotalNum
@@ -941,7 +941,7 @@ export default class PandoraSource implements SourceInstance {
       null
 
     let totalTracks: number | null = null
-    let isPartial: boolean | undefined = undefined
+    let isPartial: boolean | undefined
 
     if (rawTotalNum !== null) {
       totalTracks = rawTotalNum

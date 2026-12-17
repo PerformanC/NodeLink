@@ -19,8 +19,8 @@ import type {
   WorkerCommandPayload
 } from '../typings/workers/worker.types.ts'
 import { logger } from '../utils.ts'
-import { WorkerFailoverCoordinator } from './workerFailover.ts'
 import { splitWorkerExecArgv } from './workerExecArgv.ts'
+import { WorkerFailoverCoordinator } from './workerFailover.ts'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -298,7 +298,9 @@ export const buildWorkerExecArgv = (
   config: NodelinkConfig | null = null
 ): string[] => {
   const { nodeArgs, launcherArgs } = splitWorkerExecArgv()
-  const args = nodeArgs.filter((arg) => !arg.startsWith('--max-old-space-size='))
+  const args = nodeArgs.filter(
+    (arg) => !arg.startsWith('--max-old-space-size=')
+  )
   const runtime: {
     workerMaxOldSpaceMb?: unknown
     workerExposeGc?: unknown
@@ -489,9 +491,7 @@ export default class WorkerManager {
     this.lastSocketRotateAt = 0
     this.failoverCoordinator = new WorkerFailoverCoordinator({
       getLiveWorkerIds: () =>
-        this.workers
-          .filter((w) => w.isConnected() && w.ready)
-          .map((w) => w.id),
+        this.workers.filter((w) => w.isConnected() && w.ready).map((w) => w.id),
       getBestTargetWorkerId: (excludeWorkerId?: number) => {
         let best: PlaybackWorker | null = null
         let minLoad = Number.POSITIVE_INFINITY
@@ -507,7 +507,7 @@ export default class WorkerManager {
       },
       isWorkerHealthyForHandback: (workerId: number) => {
         const w = this.workersById.get(workerId)
-        return Boolean(w && w.isConnected() && w.ready && !this.isDestroying)
+        return Boolean(w?.isConnected() && w.ready && !this.isDestroying)
       },
       assignGuild: (playerKey: string, workerId: number) => {
         const w = this.workersById.get(workerId)
@@ -522,7 +522,7 @@ export default class WorkerManager {
         payload: WorkerCommandPayload
       ) => {
         const w = this.workersById.get(workerId)
-        if (!w || !w.isConnected()) {
+        if (!w?.isConnected()) {
           return Promise.reject(new Error(`Worker ${workerId} unavailable`))
         }
         return this.execute(w, type, payload) as Promise<T>
@@ -803,8 +803,9 @@ export default class WorkerManager {
       if (idleTime === undefined) {
         this.idleWorkers.set(workerId, now)
       } else if (now - idleTime > idleWorkerTimeoutMs) {
-        const onWorker = (request: PendingCommandRequest | StreamRequestEntry) =>
-          request.workerId === workerId
+        const onWorker = (
+          request: PendingCommandRequest | StreamRequestEntry
+        ) => request.workerId === workerId
         if (
           this.streamRequests.values().some(onWorker) ||
           this.pendingRequests.values().some(onWorker)
@@ -963,8 +964,7 @@ export default class WorkerManager {
             // workerStats - prefer socket-mapped worker ID over payload workerId
             if (isWorkerStatsPacket(data)) {
               const { workerId: payloadWorkerId, ...stats } = data
-              const resolvedWorkerId =
-                eventSocket._workerId ?? payloadWorkerId
+              const resolvedWorkerId = eventSocket._workerId ?? payloadWorkerId
               this.statsUpdateBatch.set(resolvedWorkerId, stats)
               if (!this.statsUpdateTimer) {
                 this.statsUpdateTimer = setTimeout(

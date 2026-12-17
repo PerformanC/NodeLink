@@ -251,7 +251,7 @@ export default abstract class BaseCacheManager<T = unknown> {
           logger(
             'info',
             this.cacheName,
-            'Migrated ' + migrated + ' legacy cache entries.'
+            `Migrated ${migrated} legacy cache entries.`
           )
         }
         db.exec('COMMIT')
