@@ -231,6 +231,8 @@ export type HLSFetchStrategy = 'segmented' | 'streaming' | 'sequential'
  * @public
  */
 export interface HLSHandlerOptions {
+  /** Source-specific variant preference. Return undefined to use the default. */
+  selectVariant?: (playlist: HLSMasterPlaylist) => HLSVariant | undefined
   /** High water mark for stream buffer in bytes */
   highWaterMark?: number
   /** HTTP headers to include in requests */

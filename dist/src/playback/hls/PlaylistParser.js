@@ -52,10 +52,11 @@ export function parse(content, baseUrl) {
             pendingDiscontinuity = true;
         }
         else if (line.startsWith('#EXT-X-KEY:')) {
-            currentKey = parseAttributes(line, baseUrl);
+            /* INFO: Shared key and map attributes can outlive the playlist text. */
+            currentKey = parseAttributes(Buffer.from(line).toString(), baseUrl);
         }
         else if (line.startsWith('#EXT-X-MAP:')) {
-            const attrs = parseAttributes(line, baseUrl);
+            const attrs = parseAttributes(Buffer.from(line).toString(), baseUrl);
             currentMap = {
                 uri: typeof attrs.uri === 'string' ? attrs.uri : undefined,
                 byteRange: typeof attrs.byterange === 'string'

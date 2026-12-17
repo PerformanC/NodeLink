@@ -961,6 +961,8 @@ export interface YouTubeSourceConfig {
  * @public
  */
 export interface CancelSignal {
+  /** Stops an independently polling stream during source shutdown. */
+  cancel?: () => void
   /** Whether the associated stream operation has been cancelled. */
   aborted: boolean
 }

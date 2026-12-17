@@ -1101,6 +1101,7 @@ export default class YouTubeSource {
         logger('info', 'YouTube', 'Cleaning up YouTube source...');
         this.visitorDataController.abort();
         for (const [, cancelSignal] of this.activeStreams.entries()) {
+            cancelSignal.cancel?.();
             cancelSignal.aborted = true;
         }
         this.activeStreams.clear();
@@ -2812,6 +2813,21 @@ export default class YouTubeSource {
         const playerScriptPromise = this.cipherManager.getCachedPlayerScript();
         const stream = new HLSHandler(url, {
             type: 'mpegts',
+            selectVariant: ({ variants, audioGroups }) => {
+                const audioOnly = variants.find((v) => (v.audio && audioGroups[v.audio]?.some((r) => r.uri)) ||
+                    /^(?:mp4a\.[\d.]+|opus)$/i.test(v.codecs ?? ''));
+                if (audioOnly)
+                    return audioOnly;
+                /* INFO: YouTube lists muxes by descending total bandwidth. Keep
+                   AAC-LC ahead of HE-AAC while minimizing the video payload. */
+                for (const codec of ['mp4a.40.2', 'mp4a.40.5']) {
+                    const mux = variants.findLast((v) => v.bandwidth > 0 &&
+                        v.codecs?.split(',').some((c) => c.trim() === codec));
+                    if (mux)
+                        return mux;
+                }
+                return undefined;
+            },
             localAddress: this.nodelink.routePlanner?.getIP?.(),
             headers: {
                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
@@ -2834,14 +2850,11 @@ export default class YouTubeSource {
                 return null;
             }
         });
-        const originalDestroy = stream.destroy.bind(stream);
-        stream.destroy = ((err) => {
-            if (cancelSignal.aborted)
-                return stream;
+        cancelSignal.cancel = () => stream.destroy();
+        stream.once('close', () => {
             cancelSignal.aborted = true;
-            this.activeStreams.delete(streamKey);
-            originalDestroy(err);
-            return stream;
+            if (this.activeStreams.get(streamKey) === cancelSignal)
+                this.activeStreams.delete(streamKey);
         });
         return { stream };
     }

@@ -27,6 +27,7 @@ const STUCK_THRESHOLD = 10
  */
 export default class HLSHandler extends PassThrough {
   private readonly masterUrl: string
+  private readonly selectVariant: HLSHandlerOptions['selectVariant']
   private currentUrl: string
   private readonly headers: Record<string, string>
   private readonly localAddress: string | null
@@ -51,7 +52,7 @@ export default class HLSHandler extends PassThrough {
   private lastMapUri: string | null
   private isLive: boolean
   private playlistTimer: NodeJS.Timeout | null
-  private readonly activeSegmentStreams: Map<string | number, Readable>
+  private readonly activeSegmentStreams = new Set<Readable>()
   private lastMediaSequence: number
   private highestSequence: number
   private stuckCount: number
@@ -69,6 +70,7 @@ export default class HLSHandler extends PassThrough {
     super({ highWaterMark: options.highWaterMark ?? 256 * 1024 })
 
     this.masterUrl = url
+    this.selectVariant = options.selectVariant
     this.currentUrl = url
     this.headers = options.headers ?? {}
     this.localAddress = options.localAddress ?? null
@@ -99,7 +101,6 @@ export default class HLSHandler extends PassThrough {
     this.lastMapUri = null
     this.isLive = false
     this.playlistTimer = null
-    this.activeSegmentStreams = new Map<string | number, Readable>()
     this.lastMediaSequence = -1
     this.highestSequence = -1
     this.stuckCount = 0
@@ -188,6 +189,7 @@ export default class HLSHandler extends PassThrough {
       })
 
       const { body: playlistContent, error, statusCode } = response
+      if (this.stop) return
 
       if (error || statusCode !== 200) {
         if (statusCode === 403 || statusCode === 410) {
@@ -245,6 +247,7 @@ export default class HLSHandler extends PassThrough {
     )
 
     const bestVariant =
+      this.selectVariant?.(parsed) ??
       sortedVariants.find(
         (v: HLSVariant) =>
           (v.codecs?.includes('mp4a') || v.codecs?.includes('opus')) &&
@@ -266,12 +269,10 @@ export default class HLSHandler extends PassThrough {
       `Selected variant bandwidth: ${bestVariant.bandwidth}, codecs: ${bestVariant.codecs}`
     )
 
-    if (bestVariant.audio && parsed.audioGroups?.[bestVariant.audio]) {
-      const group = parsed.audioGroups[bestVariant.audio] as Array<{
-        default?: string
-        autoselect?: string
-        uri?: string
-      }>
+    const renditions =
+      bestVariant.audio && parsed.audioGroups[bestVariant.audio]
+    if (renditions) {
+      const group = renditions.filter((r) => r.uri)
       const audioRendition =
         group.find((r) => r.default === 'YES') ??
         group.find((r) => r.autoselect === 'YES') ??
@@ -348,6 +349,9 @@ export default class HLSHandler extends PassThrough {
     if (newSegments.length > 0) {
       this.stuckCount = 0
       for (const segment of newSegments) {
+        /* INFO: Leave deferred live sequences eligible for the next poll. */
+        if (this.isLive && this.segmentQueue.length >= LIVE_PRE_ROLL_SEGMENTS)
+          break
         if (segment.discontinuity && this.isLive) {
           logger(
             'debug',
@@ -364,6 +368,8 @@ export default class HLSHandler extends PassThrough {
           return
         }
 
+        /* INFO: A URL slice can otherwise retain the entire DVR playlist. */
+        if (this.isLive) segment.url = Buffer.from(segment.url).toString()
         const key = segment.sequence !== -1 ? segment.sequence : segment.url
         this._rememberSegment(key)
         this.segmentQueue.push(segment)
@@ -454,16 +460,9 @@ export default class HLSHandler extends PassThrough {
         0,
         parsed.segments.length - LIVE_PRE_ROLL_SEGMENTS
       )
-      for (let i = 0; i < startIdx; i++) {
-        const seg = parsed.segments[i]
-        if (!seg) continue
-        const key = seg.sequence !== -1 ? seg.sequence : seg.url
-        this.processedSegments.add(key)
-        this.processedOrder.push(key)
-        if (seg.sequence !== -1 && seg.sequence > this.highestSequence) {
-          this.highestSequence = seg.sequence
-        }
-      }
+      /* INFO: The parser numbers segments consecutively from MEDIA-SEQUENCE. */
+      const skipped = parsed.segments[startIdx - 1]
+      if (skipped) this.highestSequence = skipped.sequence
       this.justResynced = false
     } else {
       this.justResynced = false
@@ -485,6 +484,12 @@ export default class HLSHandler extends PassThrough {
       const stream = (await this.fetcher.fetchSegment(segment, {
         stream: true
       })) as Readable
+      if (this.stop) {
+        stream.destroy()
+        return null
+      }
+      /* INFO: Prefetched responses also need cancellation before their turn. */
+      this.activeSegmentStreams.add(stream)
       return { segment, stream }
     } catch (err) {
       const error = err as Error & { code?: string }
@@ -612,14 +617,10 @@ export default class HLSHandler extends PassThrough {
             if (!this.write(data)) await this._waitForDrain()
           }
         } else if (stream) {
-          this.activeSegmentStreams.set(key, stream)
-
           for await (const chunk of stream) {
             if (this.stop) break
             if (!this.write(chunk as Buffer)) await this._waitForDrain()
           }
-
-          this.activeSegmentStreams.delete(key)
         }
       } catch (err) {
         if (this.stop) break
@@ -629,6 +630,11 @@ export default class HLSHandler extends PassThrough {
           'HLSHandler',
           `Segment processing error: ${error.message}`
         )
+      } finally {
+        if (current.stream) {
+          this.activeSegmentStreams.delete(current.stream)
+          current.stream.destroy()
+        }
       }
     }
 
