@@ -2417,9 +2417,8 @@ export abstract class BaseClient {
       }
     }
 
-    const response: HttpRequestResult = await makeRequest(
-      `${apiEndpoint}/youtubei/v1/player?prettyPrint=false`,
-      {
+    const send = (authHeaders: Record<string, string>) =>
+      makeRequest(`${apiEndpoint}/youtubei/v1/player?prettyPrint=false`, {
         method: 'POST',
         headers: {
           'User-Agent': clientContext.client.userAgent,
@@ -2430,16 +2429,34 @@ export abstract class BaseClient {
               }
             : {}),
           ...(this.isEmbedded() ? { Referer: 'https://www.youtube.com' } : {}),
-          ...headers
+          ...authHeaders
         },
         body: requestBody,
         disableBodyCompression: true,
         proxy: requestProxy
+      })
+
+    let response = await send(headers)
+    if (
+      response.statusCode === 401 &&
+      this.oauth?.invalidateAccessToken &&
+      headers.Authorization?.startsWith('Bearer ')
+    ) {
+      const rejected = headers.Authorization.slice(7)
+      this.oauth.invalidateAccessToken(rejected)
+      const token = await this.oauth.getAccessToken()
+      if (token && token !== rejected) {
+        response = await send({ ...headers, Authorization: `Bearer ${token}` })
       }
-    )
+    }
 
     if (response.statusCode !== 200) {
-      const message = `Failed to get player data. Status: ${response.statusCode}`
+      const challenge = response.headers?.['www-authenticate']
+      const invalidToken =
+        response.statusCode === 401 &&
+        typeof challenge === 'string' &&
+        /\berror="invalid_token"/i.test(challenge)
+      const message = `Failed to get player data. Status: ${response.statusCode}${invalidToken ? ' (invalid_token)' : ''}`
       logger('error', `youtube-${this.name}`, message)
       return { ...response, error: message }
     }

@@ -155,6 +155,22 @@ export default class OAuth implements IOAuth {
     return this.tokenRequest
   }
 
+  /**
+   * @internal
+   * @param token - Bearer rejected by YouTube, possibly already replaced.
+   */
+  invalidateAccessToken(token: string): void {
+    if (this.accessToken === token) {
+      this.accessToken = null
+      this.tokenExpiry = 0
+    }
+    const { credentialManager } = this.nodelink
+    const { cacheKey } = this.oauthConfig
+    if (credentialManager?.get(cacheKey) === token) {
+      credentialManager.delete?.(cacheKey)
+    }
+  }
+
   private async requestAccessToken(): Promise<string | null> {
     const { signal } = this.controller
 
@@ -162,9 +178,8 @@ export default class OAuth implements IOAuth {
       this.oauthConfig.cacheKey
     )
     if (typeof cachedToken === 'string' && cachedToken.length > 0) {
-      this.accessToken = cachedToken
-      this.tokenExpiry = Date.now() + 3_500_000
-      return this.accessToken
+      /* INFO: The credential manager owns the remaining TTL of a restored token. */
+      return cachedToken
     }
 
     const maxTokenAttempts = this.refreshToken.length

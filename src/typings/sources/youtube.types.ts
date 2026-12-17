@@ -49,6 +49,9 @@ export interface IOAuth {
    */
   getAccessToken(): Promise<string | null>
 
+  /** Discards the rejected access token if it is still cached. */
+  invalidateAccessToken?(token: string): void
+
   /**
    * Retrieves authentication headers for API requests.
    * @returns Promise resolving to header key-value map

@@ -176,6 +176,9 @@ export interface YouTubeOAuthCredentialManager {
    * @returns Nothing. The credential store is updated as a side effect.
    */
   set(key: string, value: string, ttlMs: number): void
+
+  /** Removes a cached credential and reports whether it existed. */
+  delete?(key: string): boolean
 }
 
 /**
