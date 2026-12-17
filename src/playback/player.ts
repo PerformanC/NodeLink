@@ -2065,6 +2065,8 @@ export class Player {
       urlData.protocol !== 'sabr' &&
       urlData.protocol !== 'hls' &&
       urlData.protocol !== 'dash'
+    const needsRange = position > 0 && resolvedSourceName === 'http'
+    let rangeError: string | undefined
     const seekUrl = seekEligible ? urlData.url : undefined
     if (seekUrl) {
       await getStreamProcessor()
@@ -2105,14 +2107,27 @@ export class Player {
         return false
       }
       if ('exception' in seekResult) {
+        rangeError = seekResult.exception.message
         logger(
           'error',
           'Player',
-          `Seekeable resource creation failed for guild ${this.guildId}: ${seekResult.exception.message}. Falling back to old method.`
+          `Seekeable resource creation failed for guild ${this.guildId}: ${rangeError}`
         )
       } else {
         resource = seekResult
       }
+    }
+
+    // HTTP.loadStream starts at byte zero even when given a startTime.
+    // Only commit the new playback clock if the range opener succeeded.
+    if (!resource && needsRange) {
+      if (!suppressErrorEvents)
+        this._onError(
+          new Error(
+            rangeError ?? 'Cannot open HTTP audio at the requested position'
+          )
+        )
+      return false
     }
 
     if (!resource) {
@@ -2935,11 +2950,6 @@ export class Player {
           'Player',
           `Seekeable resource creation failed for guild ${this.guildId}: ${exception.message}. Falling back to old method.`
         )
-        this.emitEvent(GatewayEvents.TRACK_EXCEPTION, {
-          track: this.track,
-          exception
-        })
-        this._emitTrackEnd(EndReasons.LOAD_FAILED)
         return this._legacySeek(position, endTime)
       }
 
@@ -2981,15 +2991,6 @@ export class Player {
         'Player',
         `An unexpected error occurred during seekeable seek for guild ${this.guildId}: ${err.message}. Falling back to old method.`
       )
-      this.emitEvent(GatewayEvents.TRACK_EXCEPTION, {
-        track: this.track,
-        exception: {
-          message: err.message,
-          severity: 'fault',
-          cause: 'UNKNOWN_ERROR'
-        }
-      })
-      this._emitTrackEnd(EndReasons.LOAD_FAILED)
       return this._legacySeek(position, endTime)
     }
   }
@@ -3039,6 +3040,21 @@ export class Player {
       const err = new Error(urlData.exception.message)
       this._onError(err)
       return false
+    }
+
+    // A fresh lookup can resolve to HTTP even when the original
+    // stream used a native seek. Use the same range-aware opener as play().
+    const sourceName =
+      urlData.newTrack?.info?.sourceName ?? trackInfo.sourceName
+    if (position > 0 && sourceName === 'http') {
+      return this._connectAndPlayStream(
+        urlData,
+        position,
+        'legacy-seek',
+        'seekPrepare',
+        `Playing HTTP resource for guild ${this.guildId} after seek`,
+        true
+      )
     }
 
     if (!this.connection) {
