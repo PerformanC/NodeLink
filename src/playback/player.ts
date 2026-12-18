@@ -2816,13 +2816,18 @@ export class Player {
   ): Promise<boolean> {
     if (!this.track) return false
     const seekTrack = this.track
+    const revision = this._playbackRevision
+    const isStale = () =>
+      this.destroying ||
+      this.track !== seekTrack ||
+      revision !== this._playbackRevision
     if (this.nodelink.options?.playback.mix?.enabled !== false) {
       await this._ensureAudioMixer()
-      if (this.destroying || this.track !== seekTrack) return false
+      if (isStale()) return false
     }
 
     await getStreamProcessor()
-    if (this.destroying || this.track !== seekTrack) return false
+    if (isStale()) return false
     const seekResourceFactory = createSeekeableAudioResource
     if (!seekResourceFactory) {
       return this._legacySeek(position, endTime)
@@ -2875,7 +2880,7 @@ export class Player {
             undefined,
             true
           )
-          if (this.destroying || this.track !== seekTrack) return false
+          if (isStale()) return false
           if (!fresh.exception && fresh.url && this.track) {
             const oldUrl = url as string
             this.streamInfo = {
@@ -2903,7 +2908,7 @@ export class Player {
           )
         }
       }
-      if (this.destroying || this.track !== seekTrack) return false
+      if (isStale()) return false
       if (!url) return false
 
       const source = this.nodelink.sources?.getSource?.(
@@ -2928,7 +2933,7 @@ export class Player {
           : this.getAudioProcessingMode(seekTrack.info)
       )
 
-      if (this.destroying || this.track !== seekTrack) {
+      if (isStale()) {
         if (!('exception' in resourceResult)) resourceResult.destroy()
         return false
       }
@@ -2969,9 +2974,11 @@ export class Player {
       this.connection?.play(resource as unknown)
       await this.waitEvent(
         'playerStateChange',
-        (s: VoicePlayerState) => s.status === 'playing'
+        (s: VoicePlayerState) => s.status === 'playing',
+        undefined,
+        resource.stream ?? undefined
       )
-      if (this.destroying || this.track !== seekTrack) {
+      if (isStale()) {
         resource.destroy()
         return false
       }
@@ -2984,7 +2991,7 @@ export class Player {
       return true
     } catch (e) {
       /* INFO: A failed seek for the previous track must not start a legacy seek on its replacement. */
-      if (this.destroying || this.track !== seekTrack) return false
+      if (isStale()) return false
       const err = e as Error
       logger(
         'error',
@@ -3004,6 +3011,11 @@ export class Player {
   ): Promise<boolean> {
     if (!this.track) return false
     const seekTrack = this.track
+    const revision = this._playbackRevision
+    const isStale = () =>
+      this.destroying ||
+      this.track !== seekTrack ||
+      revision !== this._playbackRevision
 
     if (
       position < 0 ||
@@ -3032,7 +3044,7 @@ export class Player {
       this._isRecovering
     )
 
-    if (this.destroying || this.track !== seekTrack) return false
+    if (isStale()) return false
 
     this.streamInfo = { ...urlData, trackInfo: this.track.info }
 
@@ -3073,7 +3085,7 @@ export class Player {
       } catch {}
     }
 
-    if (this.destroying || this.track !== seekTrack) return false
+    if (isStale()) return false
 
     if (!this.connection || !this._isVoiceReady()) {
       this._onError(
@@ -3093,7 +3105,7 @@ export class Player {
     )
 
     /* INFO: A resource fetched for the old track must be released without replacing the current pipeline. */
-    if (this.destroying || this.track !== seekTrack) {
+    if (isStale()) {
       if (!('exception' in fetched)) fetched.stream.destroy()
       return false
     }
@@ -3136,10 +3148,12 @@ export class Player {
 
     await this.waitEvent(
       'playerStateChange',
-      (s: VoicePlayerState) => s.status === 'playing'
+      (s: VoicePlayerState) => s.status === 'playing',
+      undefined,
+      resource.stream ?? undefined
     )
 
-    if (this.destroying || this.track !== seekTrack) return false
+    if (isStale()) return false
 
     this._lyricsBasePosition = position
     this._lyricsBasePackets = this.connection?.statistics?.packetsExpected ?? 0
