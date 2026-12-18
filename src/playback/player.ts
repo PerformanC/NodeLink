@@ -2065,6 +2065,8 @@ export class Player {
       urlData.protocol !== 'sabr' &&
       urlData.protocol !== 'hls' &&
       urlData.protocol !== 'dash'
+    const needsRange = position > 0 && resolvedSourceName === 'http'
+    let rangeError: string | undefined
     const seekUrl = seekEligible ? urlData.url : undefined
     if (seekUrl) {
       await getStreamProcessor()
@@ -2105,14 +2107,27 @@ export class Player {
         return false
       }
       if ('exception' in seekResult) {
+        rangeError = seekResult.exception.message
         logger(
           'error',
           'Player',
-          `Seekeable resource creation failed for guild ${this.guildId}: ${seekResult.exception.message}. Falling back to old method.`
+          `Seekeable resource creation failed for guild ${this.guildId}: ${rangeError}`
         )
       } else {
         resource = seekResult
       }
+    }
+
+    // HTTP.loadStream starts at byte zero even when given a startTime.
+    // Only commit the new playback clock if the range opener succeeded.
+    if (!resource && needsRange) {
+      if (!suppressErrorEvents)
+        this._onError(
+          new Error(
+            rangeError ?? 'Cannot open HTTP audio at the requested position'
+          )
+        )
+      return false
     }
 
     if (!resource) {
@@ -2801,13 +2816,18 @@ export class Player {
   ): Promise<boolean> {
     if (!this.track) return false
     const seekTrack = this.track
+    const revision = this._playbackRevision
+    const isStale = () =>
+      this.destroying ||
+      this.track !== seekTrack ||
+      revision !== this._playbackRevision
     if (this.nodelink.options?.playback.mix?.enabled !== false) {
       await this._ensureAudioMixer()
-      if (this.destroying || this.track !== seekTrack) return false
+      if (isStale()) return false
     }
 
     await getStreamProcessor()
-    if (this.destroying || this.track !== seekTrack) return false
+    if (isStale()) return false
     const seekResourceFactory = createSeekeableAudioResource
     if (!seekResourceFactory) {
       return this._legacySeek(position, endTime)
@@ -2860,7 +2880,7 @@ export class Player {
             undefined,
             true
           )
-          if (this.destroying || this.track !== seekTrack) return false
+          if (isStale()) return false
           if (!fresh.exception && fresh.url && this.track) {
             const oldUrl = url as string
             this.streamInfo = {
@@ -2888,7 +2908,7 @@ export class Player {
           )
         }
       }
-      if (this.destroying || this.track !== seekTrack) return false
+      if (isStale()) return false
       if (!url) return false
 
       const source = this.nodelink.sources?.getSource?.(
@@ -2913,7 +2933,7 @@ export class Player {
           : this.getAudioProcessingMode(seekTrack.info)
       )
 
-      if (this.destroying || this.track !== seekTrack) {
+      if (isStale()) {
         if (!('exception' in resourceResult)) resourceResult.destroy()
         return false
       }
@@ -2935,11 +2955,6 @@ export class Player {
           'Player',
           `Seekeable resource creation failed for guild ${this.guildId}: ${exception.message}. Falling back to old method.`
         )
-        this.emitEvent(GatewayEvents.TRACK_EXCEPTION, {
-          track: this.track,
-          exception
-        })
-        this._emitTrackEnd(EndReasons.LOAD_FAILED)
         return this._legacySeek(position, endTime)
       }
 
@@ -2959,9 +2974,11 @@ export class Player {
       this.connection?.play(resource as unknown)
       await this.waitEvent(
         'playerStateChange',
-        (s: VoicePlayerState) => s.status === 'playing'
+        (s: VoicePlayerState) => s.status === 'playing',
+        undefined,
+        resource.stream ?? undefined
       )
-      if (this.destroying || this.track !== seekTrack) {
+      if (isStale()) {
         resource.destroy()
         return false
       }
@@ -2974,22 +2991,13 @@ export class Player {
       return true
     } catch (e) {
       /* INFO: A failed seek for the previous track must not start a legacy seek on its replacement. */
-      if (this.destroying || this.track !== seekTrack) return false
+      if (isStale()) return false
       const err = e as Error
       logger(
         'error',
         'Player',
         `An unexpected error occurred during seekeable seek for guild ${this.guildId}: ${err.message}. Falling back to old method.`
       )
-      this.emitEvent(GatewayEvents.TRACK_EXCEPTION, {
-        track: this.track,
-        exception: {
-          message: err.message,
-          severity: 'fault',
-          cause: 'UNKNOWN_ERROR'
-        }
-      })
-      this._emitTrackEnd(EndReasons.LOAD_FAILED)
       return this._legacySeek(position, endTime)
     }
   }
@@ -3003,6 +3011,11 @@ export class Player {
   ): Promise<boolean> {
     if (!this.track) return false
     const seekTrack = this.track
+    const revision = this._playbackRevision
+    const isStale = () =>
+      this.destroying ||
+      this.track !== seekTrack ||
+      revision !== this._playbackRevision
 
     if (
       position < 0 ||
@@ -3031,7 +3044,7 @@ export class Player {
       this._isRecovering
     )
 
-    if (this.destroying || this.track !== seekTrack) return false
+    if (isStale()) return false
 
     this.streamInfo = { ...urlData, trackInfo: this.track.info }
 
@@ -3039,6 +3052,21 @@ export class Player {
       const err = new Error(urlData.exception.message)
       this._onError(err)
       return false
+    }
+
+    // A fresh lookup can resolve to HTTP even when the original
+    // stream used a native seek. Use the same range-aware opener as play().
+    const sourceName =
+      urlData.newTrack?.info?.sourceName ?? trackInfo.sourceName
+    if (position > 0 && sourceName === 'http') {
+      return this._connectAndPlayStream(
+        urlData,
+        position,
+        'legacy-seek',
+        'seekPrepare',
+        `Playing HTTP resource for guild ${this.guildId} after seek`,
+        true
+      )
     }
 
     if (!this.connection) {
@@ -3057,7 +3085,7 @@ export class Player {
       } catch {}
     }
 
-    if (this.destroying || this.track !== seekTrack) return false
+    if (isStale()) return false
 
     if (!this.connection || !this._isVoiceReady()) {
       this._onError(
@@ -3077,7 +3105,7 @@ export class Player {
     )
 
     /* INFO: A resource fetched for the old track must be released without replacing the current pipeline. */
-    if (this.destroying || this.track !== seekTrack) {
+    if (isStale()) {
       if (!('exception' in fetched)) fetched.stream.destroy()
       return false
     }
@@ -3120,10 +3148,12 @@ export class Player {
 
     await this.waitEvent(
       'playerStateChange',
-      (s: VoicePlayerState) => s.status === 'playing'
+      (s: VoicePlayerState) => s.status === 'playing',
+      undefined,
+      resource.stream ?? undefined
     )
 
-    if (this.destroying || this.track !== seekTrack) return false
+    if (isStale()) return false
 
     this._lyricsBasePosition = position
     this._lyricsBasePackets = this.connection?.statistics?.packetsExpected ?? 0
