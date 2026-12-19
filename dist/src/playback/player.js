@@ -50,6 +50,7 @@ async function getStreamProcessor() {
 function isObjectRecord(value) {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
+function ignoreRetiredVoiceError() { }
 /**
  * Core audio player responsible for voice connection management, stream handling,
  * filter application, fading, lyrics synchronization, mix layers, and stuck-track recovery.
@@ -421,6 +422,22 @@ export class Player {
             this.duckingController.attach(this.connection);
         }
     }
+    _detachVoiceConnection(conn) {
+        /*
+          INFO: Closing the socket can synchronously trip the reconnect circuit
+            breaker before the same timeout callback emits 'error'. Keep a listener
+            on the retired connection without retaining the player.
+          SOURCES:
+            - @performanc/voice Connection.connect, connectTimeout callback
+        */
+        conn.on('error', ignoreRetiredVoiceError);
+        conn.removeListener('error', this._connErrorHandler);
+        conn.removeListener('stateChange', this._connStateHandler);
+        conn.removeListener('playerStateChange', this._connPlayHandler);
+        conn.removeListener('stuck', this._connStuckHandler);
+        conn.removeListener('speakStart', this._connSpeakStartHandler);
+        this.nodelink.voiceRelay?.detach?.(conn);
+    }
     /**
      * Tears down a dead voice connection and builds a fresh one.
      *
@@ -434,14 +451,7 @@ export class Player {
             return;
         logger('warn', 'Player', `Resetting dead voice connection for guild ${this.guildId}`);
         try {
-            conn.removeListener('stateChange', this._connStateHandler);
-            conn.removeListener('playerStateChange', this._connPlayHandler);
-            conn.removeListener('error', this._connErrorHandler);
-            conn.removeListener('stuck', this._connStuckHandler);
-            conn.removeListener('speakStart', this._connSpeakStartHandler);
-            if (this.nodelink.voiceRelay?.detach) {
-                this.nodelink.voiceRelay.detach(conn);
-            }
+            this._detachVoiceConnection(conn);
             conn.destroy();
         }
         catch { }
@@ -2699,14 +2709,7 @@ export class Player {
         this._cancelPlaybackOpening();
         if (this.connection) {
             try {
-                this.connection.removeListener('stateChange', this._connStateHandler);
-                this.connection.removeListener('playerStateChange', this._connPlayHandler);
-                this.connection.removeListener('error', this._connErrorHandler);
-                this.connection.removeListener('stuck', this._connStuckHandler);
-                this.connection.removeListener('speakStart', this._connSpeakStartHandler);
-                if (this.nodelink.voiceRelay?.detach) {
-                    this.nodelink.voiceRelay.detach(this.connection);
-                }
+                this._detachVoiceConnection(this.connection);
                 if (this.connection.audioStream) {
                     this.connection.stop(EndReasons.CLEANUP);
                     this._cleanupCurrentAudioStream('destroy');
