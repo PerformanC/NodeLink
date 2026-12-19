@@ -298,18 +298,34 @@ class WebmBaseDemuxer extends Transform {
             done();
             return;
         }
-        if (chunk.length > BUFFER_SIZE ||
-            this.ringBuffer.length + chunk.length > BUFFER_SIZE) {
-            done(new Error(`WebM parser buffer overflow (buffered=${this.ringBuffer.length}, incoming=${chunk.length}, capacity=${BUFFER_SIZE})`));
-            return;
-        }
         webmOpusProfiler.chunksIn++;
         webmOpusProfiler.bytesIn += chunk.length;
-        this.ringBuffer.write(chunk);
-        if (this.ringBuffer.length > webmOpusProfiler.ringPeakBytes) {
-            webmOpusProfiler.ringPeakBytes = this.ringBuffer.length;
+        /* INFO: Parse between writes so a full transport chunk cannot overwrite a partial tag. */
+        let offset = 0;
+        while (offset < chunk.length && !this.destroyed) {
+            const available = BUFFER_SIZE - this.ringBuffer.length;
+            if (available === 0) {
+                done(new Error(`WebM parser buffer overflow (buffered=${this.ringBuffer.length}, incoming=${chunk.length - offset}, capacity=${BUFFER_SIZE})`));
+                return;
+            }
+            const end = Math.min(offset + available, chunk.length);
+            this.ringBuffer.write(offset === 0 && end === chunk.length
+                ? chunk
+                : chunk.subarray(offset, end));
+            if (this.ringBuffer.length > webmOpusProfiler.ringPeakBytes) {
+                webmOpusProfiler.ringPeakBytes = this.ringBuffer.length;
+            }
+            this.total += BigInt(end - offset);
+            offset = end;
+            const error = this._parseBuffered();
+            if (error) {
+                done(error);
+                return;
+            }
         }
-        this.total += BigInt(chunk.length);
+        done();
+    }
+    _parseBuffered() {
         if (this.skipUntil !== null) {
             const remainingToSkip = this.skipUntil - this.processed;
             const bufferLen = BigInt(this.ringBuffer.length);
@@ -319,13 +335,11 @@ class WebmBaseDemuxer extends Transform {
                 this.ringBuffer.skip(skipNum);
                 this.processed += BigInt(skipNum);
             }
-            if (this.processed < this.skipUntil) {
-                done();
+            if (this.processed < this.skipUntil)
                 return;
-            }
             this.skipUntil = null;
         }
-        /* INFO: Copy wrapped data once per chunk instead of once per tag. */
+        /* INFO: Copy wrapped data once per pass instead of once per tag. */
         const currentData = this.ringBuffer.getContiguous(this.ringBuffer.length);
         let consumed = 0;
         while (currentData && consumed < currentData.length) {
@@ -336,8 +350,7 @@ class WebmBaseDemuxer extends Transform {
             catch (err) {
                 const error = err instanceof Error ? err : new Error(String(err));
                 logger('error', 'WebmDemuxer', `Error in _readTag: ${error.message}`);
-                done(error);
-                return;
+                return error;
             }
             if (result === TOO_SHORT) {
                 webmOpusProfiler.tooShortReads++;
@@ -365,7 +378,6 @@ class WebmBaseDemuxer extends Transform {
         if (this.total > 1000000000n && this.skipUntil === null) {
             this.total = this.processed = 0n;
         }
-        done();
     }
     _readEBMLId(chunk, offset) {
         const length = readVintLength(chunk, offset);
