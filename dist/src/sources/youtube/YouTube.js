@@ -2007,6 +2007,7 @@ export default class YouTubeSource {
             clientList = ['Web'];
         const clientErrors = [];
         const playabilityErrors = [];
+        let hlsFallback;
         const failingClients = this.failingClientsByTrack.get(decodedTrack.identifier);
         for (const clientName of clientList) {
             if (failingClients?.has(clientName)) {
@@ -2033,6 +2034,8 @@ export default class YouTubeSource {
                         ? urlData.exception.message.match(/Premieres?\s+in\s+[^,.)]+/i)?.[0]
                         : undefined;
                     if (premiereReason) {
+                        if (hlsFallback)
+                            return hlsFallback;
                         const message = `YouTube track is not currently playable: ${premiereReason}.`;
                         logger('info', 'YouTube', message);
                         return {
@@ -2132,7 +2135,10 @@ export default class YouTubeSource {
                         message: `Direct URL: ${errorMessage}`
                     });
                     logger('warn', 'YouTube', `Client ${clientName}: ${errorMessage}`);
-                    if (!itag && check.statusCode === 403 && urlData.hlsUrl) {
+                    if (!itag &&
+                        !hlsFallback &&
+                        check.statusCode === 403 &&
+                        urlData.hlsUrl) {
                         logger('warn', 'YouTube', `Direct URL 403, attempting HLS fallback for client ${clientName}.`);
                         const hlsCheck = await http1makeRequest(urlData.hlsUrl, {
                             method: 'GET',
@@ -2146,7 +2152,7 @@ export default class YouTubeSource {
                             (hlsCheck.statusCode === 200 || hlsCheck.statusCode === 206), hlsCheck.statusCode || 0, Date.now() - proxyStartTime);
                         if (!hlsCheck.error &&
                             (hlsCheck.statusCode === 200 || hlsCheck.statusCode === 206)) {
-                            logger('debug', 'YouTube', `HLS fallback check successful for client ${clientName}.`);
+                            logger('debug', 'YouTube', `HLS manifest reachable for client ${clientName}.`);
                             const result = {
                                 url: urlData.hlsUrl,
                                 protocol: 'hls',
@@ -2156,14 +2162,21 @@ export default class YouTubeSource {
                                     proxy: proxyToUse
                                 }
                             };
-                            return result;
+                            if (decodedTrack.isStream || urlData.isLive)
+                                return result;
+                            /*
+                              INFO: A manifest can load while every segment returns 403.
+                                Prefer a working direct URL from another client for VOD.
+                            */
+                            hlsFallback = result;
+                            continue;
                         }
                         const hlsError = `HLS fallback failed. Status: ${hlsCheck.statusCode}, Error: ${hlsCheck.error}`;
                         clientErrors.push({ client: clientName, message: hlsError });
                         logger('warn', 'YouTube', `Client ${clientName}: ${hlsError}`);
                     }
                 }
-                else if (!itag && urlData.hlsUrl) {
+                else if (!itag && !hlsFallback && urlData.hlsUrl) {
                     const hlsCheck = await http1makeRequest(urlData.hlsUrl, {
                         method: 'GET',
                         headers: { Range: 'bytes=0-0' },
@@ -2201,6 +2214,8 @@ export default class YouTubeSource {
                 logger('warn', 'YouTube', `Client ${clientName} threw an exception in getTrackUrl: ${e.message}`);
             }
         }
+        if (hlsFallback)
+            return hlsFallback;
         if (!sameRecording &&
             decodedTrack.audioTrackId) {
             logger('warn', 'YouTube', `Requested audio track "${decodedTrack.audioTrackId}" not found on any client. Falling back to default audio.`);

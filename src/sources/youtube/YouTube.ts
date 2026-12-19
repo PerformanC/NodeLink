@@ -2617,6 +2617,7 @@ export default class YouTubeSource implements SourceVariantHandler {
     if (!clientList.length) clientList = ['Web']
     const clientErrors: Array<{ client: string; message: string }> = []
     const playabilityErrors: Array<{ client: string; message: string }> = []
+    let hlsFallback: TrackUrlData | undefined
 
     const failingClients = this.failingClientsByTrack.get(
       decodedTrack.identifier
@@ -2668,6 +2669,7 @@ export default class YouTubeSource implements SourceVariantHandler {
                 )?.[0]
               : undefined
           if (premiereReason) {
+            if (hlsFallback) return hlsFallback
             const message = `YouTube track is not currently playable: ${premiereReason}.`
             logger('info', 'YouTube', message)
             return {
@@ -2804,7 +2806,12 @@ export default class YouTubeSource implements SourceVariantHandler {
           })
           logger('warn', 'YouTube', `Client ${clientName}: ${errorMessage}`)
 
-          if (!itag && check.statusCode === 403 && urlData.hlsUrl) {
+          if (
+            !itag &&
+            !hlsFallback &&
+            check.statusCode === 403 &&
+            urlData.hlsUrl
+          ) {
             logger(
               'warn',
               'YouTube',
@@ -2842,7 +2849,7 @@ export default class YouTubeSource implements SourceVariantHandler {
               logger(
                 'debug',
                 'YouTube',
-                `HLS fallback check successful for client ${clientName}.`
+                `HLS manifest reachable for client ${clientName}.`
               )
               const result: TrackUrlData = {
                 url: urlData.hlsUrl,
@@ -2853,14 +2860,20 @@ export default class YouTubeSource implements SourceVariantHandler {
                   proxy: proxyToUse
                 }
               }
-              return result
+              if (decodedTrack.isStream || urlData.isLive) return result
+              /*
+                INFO: A manifest can load while every segment returns 403.
+                  Prefer a working direct URL from another client for VOD.
+              */
+              hlsFallback = result
+              continue
             }
 
             const hlsError = `HLS fallback failed. Status: ${hlsCheck.statusCode}, Error: ${hlsCheck.error}`
             clientErrors.push({ client: clientName, message: hlsError })
             logger('warn', 'YouTube', `Client ${clientName}: ${hlsError}`)
           }
-        } else if (!itag && urlData.hlsUrl) {
+        } else if (!itag && !hlsFallback && urlData.hlsUrl) {
           const hlsCheck: HttpRequestResult = await http1makeRequest(
             urlData.hlsUrl,
             {
@@ -2921,6 +2934,8 @@ export default class YouTubeSource implements SourceVariantHandler {
         )
       }
     }
+
+    if (hlsFallback) return hlsFallback
 
     if (
       !sameRecording &&
