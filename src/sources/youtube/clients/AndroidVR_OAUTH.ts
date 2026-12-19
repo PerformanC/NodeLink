@@ -92,6 +92,15 @@ export default class AndroidVR_OAUTH extends BaseClient {
   override requiresOAuth(): boolean {
     return true
   }
+  
+  /**
+   * Returns player parameters for ANDROID_VR playback.
+   *
+   * @returns Base64-encoded player parameters string
+   */
+  override getPlayerParams(): string | null {
+    return '2AMB'
+  }
 
   override async getAuthHeaders(): Promise<Record<string, string>> {
     const headers = await super.getAuthHeaders()

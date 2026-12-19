@@ -66,6 +66,14 @@ export default class AndroidVR_OAUTH extends BaseClient {
     requiresOAuth() {
         return true;
     }
+    /**
+     * Returns player parameters for ANDROID_VR playback.
+     *
+     * @returns Base64-encoded player parameters string
+     */
+    getPlayerParams() {
+        return '2AMB';
+    }
     async getAuthHeaders() {
         const headers = await super.getAuthHeaders();
         if (!headers.Authorization) {
