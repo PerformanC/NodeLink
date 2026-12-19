@@ -57,6 +57,7 @@ export default class HLSHandler extends PassThrough {
   private highestSequence: number
   private stuckCount: number
   private preRolled: boolean
+  private hasMedia = false
   private justResynced: boolean
   private masterRefreshCounter: number
 
@@ -408,6 +409,7 @@ export default class HLSHandler extends PassThrough {
       !this.stop &&
       !this.destroyed
     ) {
+      /* INFO: Seeking to the end can leave no segments to fetch. */
       this.end()
       return
     }
@@ -603,22 +605,27 @@ export default class HLSHandler extends PassThrough {
       try {
         const { segment, data, stream } = current
 
-        if (segment.map && segment.map.uri !== this.lastMapUri) {
-          const keyForMap = segment.key?.iv ? segment.key : null
-          const mapData = await this.fetcher.fetchMap(segment.map, keyForMap)
-          if (mapData && !this.stop) {
-            if (!this.write(mapData)) await this._waitForDrain()
-            this.lastMapUri = segment.map.uri ?? null
-          }
-        }
-
+        /* INFO: Playback opens on the first bytes, so a map must have media to follow it. */
+        let needsMap = segment.map && segment.map.uri !== this.lastMapUri
         if (this.strategy === 'segmented') {
-          if (!this.stop && data) {
+          if (!this.stop && data?.length) {
+            if (needsMap) {
+              await this._writeMap(segment)
+              if (this.stop) break
+            }
+            this.hasMedia = true
             if (!this.write(data)) await this._waitForDrain()
           }
         } else if (stream) {
           for await (const chunk of stream) {
             if (this.stop) break
+            if (!chunk.length) continue
+            if (needsMap) {
+              await this._writeMap(segment)
+              if (this.stop) break
+              needsMap = false
+            }
+            this.hasMedia = true
             if (!this.write(chunk as Buffer)) await this._waitForDrain()
           }
         }
@@ -647,8 +654,20 @@ export default class HLSHandler extends PassThrough {
       !this.stop &&
       !this.destroyed
     ) {
+      if (!this.hasMedia) {
+        this.destroy(new Error('HLS playlist ended without media data'))
+        return
+      }
       this.end()
     }
+  }
+
+  private async _writeMap(segment: HLSSegment): Promise<void> {
+    const key = segment.key?.iv ? segment.key : null
+    const data = await this.fetcher.fetchMap(segment.map, key)
+    if (!data || this.stop) return
+    if (!this.write(data)) await this._waitForDrain()
+    this.lastMapUri = segment.map?.uri ?? null
   }
 
   /** @internal */

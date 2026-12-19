@@ -133,7 +133,7 @@ export type WorkerPlayer = {
   }
   emitEvent: (type: string, payload?: Record<string, unknown>) => void
   _sendUpdate: () => boolean
-  _lastStreamDataTime?: number
+  _checkStreamStall: (now: number, thresholdMs: number) => void
   _isRestoring?: boolean
   updateVoice: (voice: PlayerVoiceState) => void
   volume: (volume: number) => void

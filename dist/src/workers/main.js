@@ -17,7 +17,6 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 import v8 from 'node:v8';
 import { getUnsupportedProfilerAction } from '../bootstrap/runtime.js';
-import { GatewayEvents } from '../constants.js';
 import CredentialManager from '../managers/credentialManager.js';
 import PluginManager from '../managers/pluginManager.js';
 import RoutePlannerManager from '../managers/routePlannerManager.js';
@@ -1308,18 +1307,7 @@ function startTimers(hibernating = false) {
         const handoffSnapshots = [];
         for (const player of players.values()) {
             if (player?.track && !player.isPaused && player.connection) {
-                if (player.connStatus === 'connected' &&
-                    player._lastStreamDataTime &&
-                    player._lastStreamDataTime > 0 &&
-                    Date.now() - player._lastStreamDataTime >= zombieThreshold) {
-                    logger('warn', 'Player', `Player for guild ${player.guildId} detected as zombie (no stream data).`);
-                    player.emitEvent(GatewayEvents.TRACK_STUCK, {
-                        guildId: player.guildId,
-                        track: player.track,
-                        reason: 'no_stream_data',
-                        thresholdMs: zombieThreshold
-                    });
-                }
+                player._checkStreamStall(Date.now(), zombieThreshold);
                 try {
                     player._sendUpdate();
                 }

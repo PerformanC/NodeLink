@@ -10,7 +10,6 @@ import { pathToFileURL } from 'node:url'
 import v8 from 'node:v8'
 
 import { getUnsupportedProfilerAction } from '../bootstrap/runtime.ts'
-import { GatewayEvents } from '../constants.ts'
 import CredentialManager from '../managers/credentialManager.ts'
 import type LyricsManager from '../managers/lyricsManager.ts'
 import type MeaningManager from '../managers/meaningManager.ts'
@@ -1796,24 +1795,7 @@ function startTimers(hibernating = false): void {
     const handoffSnapshots: unknown[] = []
     for (const player of players.values()) {
       if (player?.track && !player.isPaused && player.connection) {
-        if (
-          player.connStatus === 'connected' &&
-          player._lastStreamDataTime &&
-          player._lastStreamDataTime > 0 &&
-          Date.now() - player._lastStreamDataTime >= zombieThreshold
-        ) {
-          logger(
-            'warn',
-            'Player',
-            `Player for guild ${player.guildId} detected as zombie (no stream data).`
-          )
-          player.emitEvent(GatewayEvents.TRACK_STUCK, {
-            guildId: player.guildId,
-            track: player.track,
-            reason: 'no_stream_data',
-            thresholdMs: zombieThreshold
-          })
-        }
+        player._checkStreamStall(Date.now(), zombieThreshold)
         try {
           player._sendUpdate()
         } catch (updateError: unknown) {

@@ -3212,6 +3212,7 @@ export default class YouTubeSource implements SourceVariantHandler {
           new Promise<void>((resolve, reject) => {
             const finish = (error?: Error) => {
               stream.off('readable', readable)
+              stream.off('end', closed)
               stream.off('error', finish)
               stream.off('close', closed)
               if (error) reject(error)
@@ -3220,6 +3221,8 @@ export default class YouTubeSource implements SourceVariantHandler {
             const readable = () => {
               if (stream.readableLength) finish()
               else if (stream.readableEnded) closed()
+              /* INFO: Empty EOF needs a read to deliver end in paused mode. */ else
+                stream.read(0)
             }
             const closed = () =>
               finish(
@@ -3227,6 +3230,7 @@ export default class YouTubeSource implements SourceVariantHandler {
                   new Error('YouTube stream closed before audio')
               )
             stream.on('readable', readable)
+            stream.once('end', closed)
             stream.once('error', finish)
             stream.once('close', closed)
             if (stream.destroyed) closed()

@@ -2,7 +2,6 @@ import { Buffer } from 'node:buffer'
 import cluster from 'node:cluster'
 import process from 'node:process'
 
-import { GatewayEvents } from '../constants.ts'
 import type NodelinkServer from '../index.ts'
 import type { WorkerMetricsEntry } from '../typings/api/stats.types.ts'
 import type { Session } from '../typings/index.types.ts'
@@ -37,30 +36,9 @@ function _checkSessionPlayers(
   if (!players) return
 
   for (const player of players.values()) {
-    const isPlaying = Boolean(
-      player.track && !player.isPaused && player.connection
-    )
-    if (!isPlaying) continue
+    if (!player.track || player.isPaused || !player.connection) continue
 
-    const hasStalledStream =
-      player.connStatus === 'connected' &&
-      player._lastStreamDataTime > 0 &&
-      now - player._lastStreamDataTime >= zombieThresholdMs
-
-    if (hasStalledStream) {
-      logger(
-        'warn',
-        'Player',
-        `Playback for guild ${player.guildId} appears stuck (no audio frames for ${zombieThresholdMs}ms).`
-      )
-      player.emitEvent(GatewayEvents.TRACK_STUCK, {
-        guildId: player.guildId,
-        track: player.track,
-        reason: 'no_stream_data',
-        thresholdMs: zombieThresholdMs
-      })
-    }
-
+    player._checkStreamStall(now, zombieThresholdMs)
     player._sendUpdate()
   }
 }

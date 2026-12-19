@@ -2415,6 +2415,7 @@ export default class YouTubeSource {
                 await awaitPlayback(new Promise((resolve, reject) => {
                     const finish = (error) => {
                         stream.off('readable', readable);
+                        stream.off('end', closed);
                         stream.off('error', finish);
                         stream.off('close', closed);
                         if (error)
@@ -2427,10 +2428,13 @@ export default class YouTubeSource {
                             finish();
                         else if (stream.readableEnded)
                             closed();
+                        /* INFO: Empty EOF needs a read to deliver end in paused mode. */ else
+                            stream.read(0);
                     };
                     const closed = () => finish(stream.errored ??
                         new Error('YouTube stream closed before audio'));
                     stream.on('readable', readable);
+                    stream.once('end', closed);
                     stream.once('error', finish);
                     stream.once('close', closed);
                     if (stream.destroyed)

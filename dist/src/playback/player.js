@@ -126,6 +126,7 @@ export class Player {
     _lastPosition = 0;
     _stuckTime = 0;
     _lastStreamDataTime = 0;
+    reportedStallTime = 0;
     _isRecovering = false;
     _resumePositionMs = null;
     destroying = false;
@@ -781,6 +782,7 @@ export class Player {
         this._pausedAtPosition = undefined;
         this._resumePositionMs = null;
         this._lastStreamDataTime = 0;
+        this.reportedStallTime = 0;
         this.streamInfo = null;
         this.sponsorBlock.segments = [];
         this._lyricsRequestRevision++;
@@ -1160,6 +1162,29 @@ export class Player {
             : float32PCMOutput;
         const resource = audioResourceFactory(this.guildId, streamForResource, fetched.type || resolvedUrlData.format, this.nodelink, this.filters, returnPCM ? 1 : this.volumePercent / 100, returnPCM || !isVolProtectedSupport ? null : this.audioMixer, returnPCM, returnPCM ? false : this.loudnessNormalizer, !returnPCM && this._getCrossfadeConfig() !== null, effectiveProcessingMode, effectiveFloat32Output, track.sourceName === 'http' ? resolvedUrlData.url : undefined);
         return { stream: resource };
+    }
+    /**
+     * Reports each uninterrupted gap in playback progress once.
+     * @internal
+     * @param now Current time in milliseconds.
+     * @param thresholdMs Minimum duration without progress.
+     */
+    _checkStreamStall(now, thresholdMs) {
+        const last = this._lastStreamDataTime;
+        if (!this.track ||
+            this.connStatus !== 'connected' ||
+            last <= 0 ||
+            last === this.reportedStallTime ||
+            now - last < thresholdMs)
+            return;
+        this.reportedStallTime = last;
+        logger('warn', 'Player', `Playback for guild ${this.guildId} appears stuck (no audio frames for ${thresholdMs}ms).`);
+        this.emitEvent(GatewayEvents.TRACK_STUCK, {
+            guildId: this.guildId,
+            track: this.track,
+            reason: 'no_stream_data',
+            thresholdMs
+        });
     }
     /**
      * Sends player state updates to the client.
@@ -1620,6 +1645,7 @@ export class Player {
                     this._cleanupCurrentAudioStream('track-replaced');
                 }
                 this._lastStreamDataTime = 0;
+                this.reportedStallTime = 0;
                 /* INFO: New tracks start with their own operation state; stale callbacks no longer reset these flags. */
                 this._isRecovering = false;
                 this._isSeeking = false;
@@ -3770,6 +3796,8 @@ export class Player {
             this._crossfadeCurrentResource.destroy();
         }
         this.track = promotedTrack;
+        this._lastStreamDataTime = Date.now();
+        this.reportedStallTime = 0;
         this._isRecovering = false;
         this._isSeeking = false;
         this.nextTrack = null;
