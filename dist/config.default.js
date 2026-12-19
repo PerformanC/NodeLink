@@ -546,7 +546,7 @@ export const config = {
             enabled: true,
             clientId: '',
             clientSecret: '',
-            externalAuthUrl: 'http://get.1lucas1apk.fun/spotify/gettoken',
+            externalAuthUrl: 'https://nodelink.1lucas1apk.com.br/spotify/gettoken',
             market: 'US',
             playlistLoadLimit: 1,
             playlistPageLoadConcurrency: 10,
@@ -765,7 +765,7 @@ export const config = {
         pandora: {
             enabled: true,
             csrfToken: '',
-            remoteTokenUrl: 'https://get.1lucas1apk.fun/pandora/gettoken'
+            remoteTokenUrl: 'https://nodelink.1lucas1apk.com.br/pandora/gettoken'
         },
         amazonmusic: {
             enabled: true,
