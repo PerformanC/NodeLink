@@ -1731,13 +1731,38 @@ export class Player {
 
           const pipelineStream = this._getAudioStream()
           if (pipelineStream?.isPipelineFinished?.()) {
-            logger(
-              'debug',
-              'Player',
-              `Player for guild ${this.guildId} is starving but the network stream has finished. Treating as natural trackEnd.`
-            )
-            this.connection.stop(EndReasons.FINISHED)
-            return false
+            // An HTTP source that dies mid-playback (403, connection reset, ...)
+            // tears the pipeline down and leaves it "finished" without the track
+            // actually reaching its end. Only treat the finished pipeline as a
+            // natural trackEnd when the track is near its reported length (or
+            // has no known length, i.e. live streams); otherwise fall through
+            // to the stuck handling below so playback is recovered or the track
+            // is reported as stuck instead of silently ending.
+            const finishedTrackLength = this.track.info.length
+            const finishedAudioStream = this._getAudioStream()
+            const finishedSpeed =
+              finishedAudioStream?.getEffectiveRate?.() ??
+              this._getTimescaleSpeed()
+            const finishedEndThreshold = finishedSpeed < 1.0 ? 5000 : 2000
+
+            if (
+              finishedTrackLength > 0 &&
+              position < finishedTrackLength - finishedEndThreshold
+            ) {
+              logger(
+                'debug',
+                'Player',
+                `Player for guild ${this.guildId} is starving and the network stream finished early (${position}/${finishedTrackLength}ms). Treating as stuck.`
+              )
+            } else {
+              logger(
+                'debug',
+                'Player',
+                `Player for guild ${this.guildId} is starving but the network stream has finished. Treating as natural trackEnd.`
+              )
+              this.connection.stop(EndReasons.FINISHED)
+              return false
+            }
           }
 
           if (this.streamInfo?.format === 'mp4') {
