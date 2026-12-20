@@ -220,8 +220,11 @@ export async function getLocalToken(spDc, productType = 'mobile-web-player', sig
         const nativeVersion = String(primarySecret.version);
         return await performTokenRequest(nativeSecret, nativeVersion, spDc, productType, signal);
     }
-    catch {
+    catch (err) {
         signal?.throwIfAborted();
+        if (spDc && err instanceof Error && err.message.includes('401')) {
+            throw err;
+        }
         await ensureTotpSecrets(signal);
         if (!currentTotpSecret) {
             throw new Error('No TOTP secret available');

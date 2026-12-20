@@ -291,8 +291,11 @@ export async function getLocalToken(
       productType,
       signal
     )
-  } catch {
+  } catch (err) {
     signal?.throwIfAborted()
+    if (spDc && err instanceof Error && err.message.includes('401')) {
+      throw err
+    }
     await ensureTotpSecrets(signal)
 
     if (!currentTotpSecret) {

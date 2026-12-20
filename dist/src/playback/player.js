@@ -967,6 +967,33 @@ export class Player {
             rate: typeof timescale.rate === 'number' ? timescale.rate : 1.0
         };
     }
+    /**
+     * Shared near-end check for both the stuck and the finished-pipeline
+     * paths, so the threshold only lives in one place.
+     */
+    _isNearTrackEnd(position, trackLength) {
+        if (trackLength <= 0)
+            return false;
+        const audioStream = this._getAudioStream();
+        const playbackSpeed = audioStream?.getEffectiveRate?.() ?? this._getTimescaleSpeed();
+        const endThreshold = playbackSpeed < 1.0 ? 5000 : 2000;
+        return position >= trackLength - endThreshold;
+    }
+    /**
+     * Track position derived from the pipeline's own consumed audio,
+     * mapped through the consumption baseline (same accounting as
+     * _getPipelineLeadMs). Unlike the packet-based estimate it does not
+     * advance with the silence frames the voice library generates, so
+     * stalls stay measurable during starvation.
+     */
+    _getPipelinePositionMs() {
+        const stream = this._getAudioStream();
+        const consumedMs = stream?.getConsumedMs?.();
+        if (!Number.isFinite(consumedMs))
+            return this._realPosition();
+        return (this._audioTrackBasePositionMs +
+            Math.max(0, (consumedMs ?? 0) - this._audioConsumedBaselineMs));
+    }
     _realPosition() {
         const audioStream = this._getAudioStream();
         const playbackSpeed = audioStream?.getEffectiveRate?.() ?? this._getTimescaleSpeed();
@@ -1196,6 +1223,7 @@ export class Player {
             this.destroying)
             return false;
         const position = this._realPosition();
+        const stallPosition = this._getPipelinePositionMs();
         const threshold = this.nodelink.options.playback.trackStuckThresholdMs ?? 0;
         if (threshold > 0 &&
             !this.isUpdatingTrack &&
@@ -1204,7 +1232,7 @@ export class Player {
             !this._isResuming &&
             !this.isPaused &&
             this.connStatus === 'connected') {
-            if (this._lastPosition === position) {
+            if (this._lastPosition === stallPosition) {
                 this._stuckTime +=
                     this.nodelink.options.playback.playerUpdateInterval ?? 0;
                 if (this._stuckTime >= threshold && !this._isRecovering) {
@@ -1212,9 +1240,18 @@ export class Player {
                     this._stuckTime = 0;
                     const pipelineStream = this._getAudioStream();
                     if (pipelineStream?.isPipelineFinished?.()) {
-                        logger('debug', 'Player', `Player for guild ${this.guildId} is starving but the network stream has finished. Treating as natural trackEnd.`);
-                        this.connection.stop(EndReasons.FINISHED);
-                        return false;
+                        // An HTTP source that dies mid-playback (403, connection reset, ...)
+                        // tears the pipeline down and leaves it "finished" without the track
+                        // actually reaching its end. `stallPosition` already comes from the
+                        // pipeline's own consumption, so it excludes the silence frames
+                        // the voice library pads during starvation and cannot fake a
+                        // near-end here.
+                        if (this._isNearTrackEnd(stallPosition, this.track.info.length)) {
+                            logger('debug', 'Player', `Player for guild ${this.guildId} is starving but the network stream has finished. Treating as natural trackEnd.`);
+                            this.connection.stop(EndReasons.FINISHED);
+                            return false;
+                        }
+                        logger('debug', 'Player', `Player for guild ${this.guildId} is starving and the network stream finished early (${stallPosition}/${this.track.info.length}ms). Treating as stuck.`);
                     }
                     if (this.streamInfo?.format === 'mp4') {
                         logger('error', 'Player', `Player for guild ${this.guildId} is stuck on an MP4 track. Emitting TRACK_STUCK without recovery.`);
@@ -1249,11 +1286,8 @@ export class Player {
                     // this fixes it by treating as a natural "trackEnd"
                     // for example: an audio is 200000ms long, it will only play until 199800ms before triggering a recovery
                     const trackLength = this.track.info.length;
-                    const audioStream = this._getAudioStream();
-                    const playbackSpeed = audioStream?.getEffectiveRate?.() ?? this._getTimescaleSpeed();
-                    const endThreshold = playbackSpeed < 1.0 ? 5000 : 2000;
-                    if (trackLength > 0 && position >= trackLength - endThreshold) {
-                        logger('debug', 'Player', `Player for guild ${this.guildId} is near track end (${position}/${trackLength}ms). Treating as natural finish instead of stuck.`);
+                    if (this._isNearTrackEnd(stallPosition, trackLength)) {
+                        logger('debug', 'Player', `Player for guild ${this.guildId} is near track end (${stallPosition}/${trackLength}ms). Treating as natural finish instead of stuck.`);
                         this.connection.stop(EndReasons.FINISHED);
                         return false;
                     }
@@ -1271,6 +1305,7 @@ export class Player {
                     logger('warn', 'Player', `Player for guild ${this.guildId} is stuck. Attempting to recover... (attempt ${this.stuckRecoveryCount + 1}/${Player.MAX_STUCK_RECOVERY_ATTEMPTS})`, {
                         lastPosition: this._lastPosition,
                         currentPosition: position,
+                        pipelinePosition: stallPosition,
                         stuckTime: stuckTime,
                         threshold: threshold,
                         connStatus: this.connStatus,
@@ -1281,7 +1316,7 @@ export class Player {
                     });
                     this._isRecovering = true;
                     this.stuckRecoveryCount++;
-                    this._positionAtRecoveryStart = position;
+                    this._positionAtRecoveryStart = stallPosition;
                     if (this.track.info.identifier && this.track.info.sourceName) {
                         this.nodelink.trackCacheManager?.delete(this.track.info.sourceName, this.track.info.identifier);
                     }
@@ -1328,16 +1363,17 @@ export class Player {
                 this._isRecovering = false;
             }
         }
-        if (position !== this._lastPosition) {
+        if (stallPosition !== this._lastPosition) {
             this._lastStreamDataTime = Date.now();
             if (this.stuckRecoveryCount > 0) {
                 const meaningfulAdvance = 2000;
-                if (position - this._positionAtRecoveryStart >= meaningfulAdvance) {
+                if (stallPosition - this._positionAtRecoveryStart >=
+                    meaningfulAdvance) {
                     this.stuckRecoveryCount = 0;
                 }
             }
         }
-        this._lastPosition = position;
+        this._lastPosition = stallPosition;
         this._syncLyrics();
         if (this.sponsorBlock.enabled &&
             !this.isPaused &&
@@ -2107,6 +2143,7 @@ export class Player {
             return false;
         }
         this._cleanupCurrentAudioStream('legacy-seek', true);
+        this._resetAudioConsumptionBaseline(position);
         const resource = fetched.stream;
         if (this.volumePercent !== 100) {
             resource.setVolume(this.volumePercent / 100);

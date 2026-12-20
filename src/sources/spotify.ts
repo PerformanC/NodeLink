@@ -235,6 +235,18 @@ export default class SpotifySource implements SourceInstance {
   private mobileTokenExpiry: number | null = null
 
   /**
+   * Timestamp until which the official Web API tier is skipped after a 403 block.
+   * @internal
+   */
+  private officialTierBlockedUntil = 0
+
+  /**
+   * Tracks whether the configured sp_dc cookie was rejected with HTTP 401.
+   * @internal
+   */
+  private spDcInvalid = false
+
+  /**
    * Prevents concurrent token refreshes using a per-tier promise map.
    * @internal
    */
@@ -350,6 +362,9 @@ export default class SpotifySource implements SourceInstance {
    */
   private async _ensureToken(type: SpotifyTokenType): Promise<boolean> {
     if (this.refreshController.signal.aborted) return false
+    if (type === 'official' && Date.now() < this.officialTierBlockedUntil) {
+      return false
+    }
     const now = Date.now()
     let token: string | null = null
     let expiry: number | null = null
@@ -459,45 +474,85 @@ export default class SpotifySource implements SourceInstance {
       }
 
       if (type === 'anonymous' || type === 'mobile') {
+        const storeToken = (
+          token: string,
+          expirationTimestampMs?: number
+        ): boolean => {
+          const ttl = expirationTimestampMs
+            ? expirationTimestampMs - Date.now()
+            : 3600000
+          const safeTtl = Math.max(ttl, 60000)
+          const expiry = Date.now() + safeTtl
+
+          if (type === 'mobile') {
+            this.mobileToken = token
+            this.mobileTokenExpiry = expiry
+            cm.set('spotify_mobile_token', this.mobileToken, safeTtl)
+            this._scheduleTokenRefresh('mobile', expiry)
+          } else {
+            this.anonymousToken = token
+            this.anonymousTokenExpiry = expiry
+            cm.set('spotify_anonymous_token', this.anonymousToken, safeTtl)
+            this._scheduleTokenRefresh('anonymous', expiry)
+          }
+          return true
+        }
+
+        const spDc =
+          type === 'mobile' && !this.spDcInvalid ? this.config.sp_dc : null
+        const product = type === 'mobile' ? 'mobile-web-player' : 'web-player'
+
         try {
-          const spDc = type === 'mobile' ? this.config.sp_dc : null
-          const product = type === 'mobile' ? 'mobile-web-player' : 'web-player'
           const data = await getLocalToken(spDc, product, signal)
           if (signal.aborted) return false
           if (data?.accessToken) {
-            const ttl = data.accessTokenExpirationTimestampMs
-              ? data.accessTokenExpirationTimestampMs - Date.now()
-              : 3600000
-            const expiry = Date.now() + Math.max(ttl, 60000)
-
-            if (type === 'mobile') {
-              this.mobileToken = data.accessToken
-              this.mobileTokenExpiry = expiry
-              cm.set(
-                'spotify_mobile_token',
-                this.mobileToken,
-                Math.max(ttl, 60000)
-              )
-              this._scheduleTokenRefresh('mobile', expiry)
-            } else {
-              this.anonymousToken = data.accessToken
-              this.anonymousTokenExpiry = expiry
-              cm.set(
-                'spotify_anonymous_token',
-                this.anonymousToken,
-                Math.max(ttl, 60000)
-              )
-              this._scheduleTokenRefresh('anonymous', expiry)
-            }
-            return true
+            return storeToken(
+              data.accessToken,
+              data.accessTokenExpirationTimestampMs
+            )
           }
         } catch (e) {
           if (signal.aborted) return false
-          logger(
-            'debug',
-            'Spotify',
-            `${type} token request failed: ${e instanceof Error ? e.message : String(e)}`
-          )
+          if (
+            type === 'mobile' &&
+            spDc &&
+            e instanceof Error &&
+            e.message.includes('401')
+          ) {
+            this.spDcInvalid = true
+            logger(
+              'warn',
+              'Spotify',
+              'Configured sp_dc cookie was rejected (HTTP 401). Falling back to anonymous mobile token.'
+            )
+            try {
+              const anonData = await getLocalToken(
+                null,
+                'mobile-web-player',
+                signal
+              )
+              if (signal.aborted) return false
+              if (anonData?.accessToken) {
+                return storeToken(
+                  anonData.accessToken,
+                  anonData.accessTokenExpirationTimestampMs
+                )
+              }
+            } catch (fallbackErr) {
+              if (signal.aborted) return false
+              logger(
+                'debug',
+                'Spotify',
+                `anonymous mobile token fallback failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`
+              )
+            }
+          } else {
+            logger(
+              'debug',
+              'Spotify',
+              `${type} token request failed: ${e instanceof Error ? e.message : String(e)}`
+            )
+          }
         }
 
         if (this.config.externalAuthUrl) {
@@ -512,18 +567,10 @@ export default class SpotifySource implements SourceInstance {
               accessTokenExpirationTimestampMs?: number
             }
             if (res.statusCode === 200 && body.accessToken) {
-              this.anonymousToken = body.accessToken
-              const ttl = body.accessTokenExpirationTimestampMs
-                ? body.accessTokenExpirationTimestampMs - Date.now()
-                : 3600000
-              this.anonymousTokenExpiry = Date.now() + Math.max(ttl, 60000)
-              cm.set(
-                'spotify_anonymous_token',
-                this.anonymousToken,
-                Math.max(ttl, 60000)
+              return storeToken(
+                body.accessToken,
+                body.accessTokenExpirationTimestampMs
               )
-              this._scheduleTokenRefresh('anonymous', this.anonymousTokenExpiry)
-              return true
             }
           } catch (e) {
             if (signal.aborted) return false
@@ -662,6 +709,23 @@ export default class SpotifySource implements SourceInstance {
       }
 
       if (res.statusCode === 401 || res.statusCode === 403) {
+        if (res.statusCode === 403 && tier === 'official') {
+          const bodyText =
+            typeof res.body === 'string'
+              ? res.body
+              : JSON.stringify(res.body ?? '')
+          if (bodyText.includes('Active premium subscription required')) {
+            this.officialTierBlockedUntil = Date.now() + 30 * 60 * 1000
+            this.accessToken = null
+            this.accessTokenExpiry = 0
+            logger(
+              'warn',
+              'Spotify',
+              'Official Web API returned 403 (Active premium subscription required). Disabling official tier for 30 minutes and using anonymous/mobile tiers.'
+            )
+          }
+        }
+
         if (tier === 'official') this.accessTokenExpiry = 0
         else if (tier === 'anonymous') this.anonymousTokenExpiry = 0
         else this.mobileTokenExpiry = 0
@@ -1785,7 +1849,9 @@ export default class SpotifySource implements SourceInstance {
     kind: 'episode' | 'chapter' | 'show' | 'audiobook',
     id: string
   ): Promise<TrackData | null> {
-    const embedUrl = `https://open.spotify.com/embed/${kind}/${id}`
+    const embedKind =
+      kind === 'audiobook' ? 'show' : kind === 'chapter' ? 'episode' : kind
+    const embedUrl = `https://open.spotify.com/embed/${embedKind}/${id}`
     const res = await http1makeRequest(embedUrl, {
       headers: {
         'User-Agent':
@@ -1931,8 +1997,9 @@ export default class SpotifySource implements SourceInstance {
       if (track) return { loadType: 'track', data: track }
 
       // Fallback 2: oEmbed endpoint
+      const oembedKind = kind === 'chapter' ? 'episode' : kind
       const oembedRes = await http1makeRequest(
-        `https://open.spotify.com/oembed?url=https://open.spotify.com/${kind}/${id}`
+        `https://open.spotify.com/oembed?url=https://open.spotify.com/${oembedKind}/${id}`
       )
       if (oembedRes.statusCode === 200 && oembedRes.body) {
         const body =
@@ -2172,8 +2239,9 @@ export default class SpotifySource implements SourceInstance {
       }
 
       // Fallback 2: oEmbed endpoint
+      const oembedKind = kind === 'audiobook' ? 'show' : kind
       const oembedRes = await http1makeRequest(
-        `https://open.spotify.com/oembed?url=https://open.spotify.com/${kind}/${id}`
+        `https://open.spotify.com/oembed?url=https://open.spotify.com/${oembedKind}/${id}`
       )
       if (oembedRes.statusCode === 200 && oembedRes.body) {
         const body =
@@ -3308,12 +3376,12 @@ export default class SpotifySource implements SourceInstance {
       name: 'Standard HTTPS Chapter resolution',
       input: {
         type: 'resolve',
-        value: 'https://open.spotify.com/chapter/0aSCVEDpxaoHjIEzUcsXbz'
+        value: 'https://open.spotify.com/chapter/73ThiUvDp7VbVX6tWTNjE4'
       },
       expect: {
         result: { type: 'track' },
         metadata: {
-          identifier: { op: 'equals', value: '0aSCVEDpxaoHjIEzUcsXbz' },
+          identifier: { op: 'equals', value: '73ThiUvDp7VbVX6tWTNjE4' },
           sourceName: { op: 'equals', value: 'spotify' }
         }
       }
@@ -3323,12 +3391,12 @@ export default class SpotifySource implements SourceInstance {
       name: 'Spotify URI Chapter format resolution (spotify:chapter:ID)',
       input: {
         type: 'resolve',
-        value: 'spotify:chapter:0aSCVEDpxaoHjIEzUcsXbz'
+        value: 'spotify:chapter:73ThiUvDp7VbVX6tWTNjE4'
       },
       expect: {
         result: { type: 'track' },
         metadata: {
-          identifier: { op: 'equals', value: '0aSCVEDpxaoHjIEzUcsXbz' },
+          identifier: { op: 'equals', value: '73ThiUvDp7VbVX6tWTNjE4' },
           sourceName: { op: 'equals', value: 'spotify' }
         }
       }
