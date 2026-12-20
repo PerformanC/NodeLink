@@ -33,6 +33,12 @@ const USER_AGENT =
 const API_BASE = 'https://www.tiktok.com/player/api/v1/items'
 
 /**
+ * Fallback API endpoint used when TikTok's player API returns empty/invalid JSON.
+ * @internal
+ */
+const TIKWM_API_BASE = 'https://www.tikwm.com/api/'
+
+/**
  * Regex pattern to extract the video ID from a TikTok URL.
  * @internal
  */
@@ -230,6 +236,8 @@ export default class TiktokSource
       })
 
       if (response.error || response.statusCode !== 200) {
+        const fallback = await this._resolveViaTikwm(targetUrl, videoId)
+        if (fallback) return fallback
         return {
           loadType: 'error',
           exception: {
@@ -244,6 +252,8 @@ export default class TiktokSource
         try {
           data = JSON.parse(data)
         } catch {
+          const fallback = await this._resolveViaTikwm(targetUrl, videoId)
+          if (fallback) return fallback
           return {
             loadType: 'error',
             exception: { message: 'Invalid TikTok JSON', severity: 'fault' }
@@ -255,7 +265,11 @@ export default class TiktokSource
       const item = (Array.isArray(items) ? items[0] : undefined) as
         | TikTokApiItem
         | undefined
-      if (!item) return { loadType: 'empty', data: {} }
+      if (!item) {
+        const fallback = await this._resolveViaTikwm(targetUrl, videoId)
+        if (fallback) return fallback
+        return { loadType: 'empty', data: {} }
+      }
 
       const vi = item.video_info ?? {}
 
@@ -264,6 +278,8 @@ export default class TiktokSource
         firstString(profile?.play_addr?.url_list) || firstString(vi.url_list)
 
       if (!directUrl) {
+        const fallback = await this._resolveViaTikwm(targetUrl, videoId)
+        if (fallback) return fallback
         return {
           loadType: 'error',
           exception: {
@@ -313,6 +329,93 @@ export default class TiktokSource
       const message = e instanceof Error ? e.message : String(e)
       logger('error', 'TikTok', `Resolve failed: ${message}`)
       return { loadType: 'error', exception: { message, severity: 'fault' } }
+    }
+  }
+
+  /**
+   * Resolves a TikTok video via the public tikwm JSON API as a fallback.
+   * @internal
+   */
+  private async _resolveViaTikwm(
+    url: string,
+    videoId: string
+  ): Promise<SourceResult | null> {
+    try {
+      const res = await http1makeRequest(
+        `${TIKWM_API_BASE}?url=${encodeURIComponent(url)}`,
+        {
+          method: 'GET',
+          headers: {
+            'User-Agent': USER_AGENT,
+            Accept: 'application/json'
+          }
+        }
+      )
+
+      if (res.error || res.statusCode !== 200 || !res.body) return null
+
+      const parsed = (
+        typeof res.body === 'string' ? JSON.parse(res.body) : res.body
+      ) as {
+        code?: number
+        data?: {
+          id?: string
+          title?: string
+          duration?: number
+          cover?: string
+          origin_cover?: string
+          play?: string
+          hdplay?: string
+          author?: { nickname?: string; unique_id?: string }
+        }
+      }
+
+      if (parsed?.code !== 0 || !parsed.data) return null
+
+      const directUrl = parsed.data.play || parsed.data.hdplay || ''
+      if (!directUrl) return null
+
+      const author =
+        parsed.data.author?.nickname ||
+        parsed.data.author?.unique_id ||
+        'TikTok User'
+      const title =
+        (parsed.data.title || '').split('#')[0]?.trim() || 'TikTok Video'
+      const rawDuration = parsed.data.duration ?? 0
+      const durationMs =
+        rawDuration > 0
+          ? rawDuration < 1000
+            ? rawDuration * 1000
+            : rawDuration
+          : -1
+      const thumbnail = parsed.data.cover || parsed.data.origin_cover || null
+      const resolvedId = parsed.data.id || videoId
+
+      const info: TrackEncodeInput = {
+        identifier: resolvedId,
+        isSeekable: true,
+        author,
+        length: durationMs,
+        isStream: false,
+        position: 0,
+        title,
+        uri: url,
+        artworkUrl: thumbnail,
+        isrc: null,
+        sourceName: 'tiktok',
+        details: []
+      }
+
+      return {
+        loadType: 'track',
+        data: {
+          encoded: encodeTrack(info),
+          info: info as unknown as TrackInfo,
+          pluginInfo: { directUrl, videoId: resolvedId }
+        }
+      }
+    } catch {
+      return null
     }
   }
 
