@@ -1401,6 +1401,23 @@ export class Player {
     return position >= trackLength - endThreshold
   }
 
+  /**
+   * Track position derived from the pipeline's own consumed audio,
+   * mapped through the consumption baseline (same accounting as
+   * _getPipelineLeadMs). Unlike the packet-based estimate it does not
+   * advance with the silence frames the voice library generates, so
+   * stalls stay measurable during starvation.
+   */
+  private _getPipelinePositionMs(): number {
+    const stream = this._getAudioStream()
+    const consumedMs = stream?.getConsumedMs?.()
+    if (!Number.isFinite(consumedMs)) return this._realPosition()
+    return (
+      this._audioTrackBasePositionMs +
+      Math.max(0, (consumedMs ?? 0) - this._audioConsumedBaselineMs)
+    )
+  }
+
   private _realPosition(): number {
     const audioStream = this._getAudioStream()
 
@@ -1723,7 +1740,7 @@ export class Player {
     )
       return false
 
-    const position = this._realPosition()
+    const position = this._getPipelinePositionMs()
 
     const threshold = this.nodelink.options.playback.trackStuckThresholdMs ?? 0
     if (
@@ -1746,17 +1763,11 @@ export class Player {
           if (pipelineStream?.isPipelineFinished?.()) {
             // An HTTP source that dies mid-playback (403, connection reset, ...)
             // tears the pipeline down and leaves it "finished" without the track
-            // actually reaching its end. Decide with the pipeline's own consumed
-            // position when available: the packet-based position estimate can
-            // drift during starvation and falsely look near the track end.
-            const finishedTrackLength = this.track.info.length
-            const finishedPosition =
-              pipelineStream.getConsumedMs?.() ?? position
-
-            if (
-              finishedTrackLength > 0 &&
-              this._isNearTrackEnd(finishedPosition, finishedTrackLength)
-            ) {
+            // actually reaching its end. `position` already comes from the
+            // pipeline's own consumption, so it excludes the silence frames
+            // the voice library pads during starvation and cannot fake a
+            // near-end here.
+            if (this._isNearTrackEnd(position, this.track.info.length)) {
               logger(
                 'debug',
                 'Player',
@@ -1769,7 +1780,7 @@ export class Player {
             logger(
               'debug',
               'Player',
-              `Player for guild ${this.guildId} is starving and the network stream finished early (${finishedPosition}/${finishedTrackLength}ms). Treating as stuck.`
+              `Player for guild ${this.guildId} is starving and the network stream finished early (${position}/${this.track.info.length}ms). Treating as stuck.`
             )
           }
 
