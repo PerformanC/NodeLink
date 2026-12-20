@@ -75,7 +75,6 @@ import {
   ProtectedPcmInput
 } from './ProtectedAudioTransforms.ts'
 import { createAudioRangeReader } from './mp4Ranges.ts'
-import { openMp3Range } from './mp3Ranges.ts'
 
 const AUDIO_CONFIG: AudioConfig = Object.freeze({
   sampleRate: 48000,
@@ -3328,32 +3327,14 @@ export const createSeekeableAudioResource = async (
         throw new Error('MP4 seek requires an HTTP Range source')
     }
 
-    const duration = player.streamInfo?.trackInfo?.length
-    let stream: Readable
-    let meta: SeekableStreamMeta
-    if (
-      hinted === 'mp3' &&
-      !seekProxy &&
-      player.streamInfo?.protocol === 'http' &&
-      seekTime > 0 &&
-      typeof duration === 'number' &&
-      Number.isFinite(duration) &&
-      duration > 0
-    ) {
-      stream = await openMp3Range(url, duration, seekTime, endTime)
-      meta = { contentType: 'audio/mpeg' }
-    } else {
-      const { seekableStream } = await import('@ecliptia/seekable-stream')
-      const result = (await seekableStream(
-        url,
-        seekTime,
-        endTime,
-        {},
-        _createSeekableProxyRequest(seekProxy)
-      )) as { stream: Readable; meta: SeekableStreamMeta }
-      stream = result.stream
-      meta = result.meta
-    }
+    const { seekableStream } = await import('@ecliptia/seekable-stream')
+    const { stream, meta } = (await seekableStream(
+      url,
+      seekTime,
+      endTime,
+      {},
+      _createSeekableProxyRequest(seekProxy)
+    )) as { stream: Readable; meta: SeekableStreamMeta }
 
     const passthroughStream = new PassThrough({
       highWaterMark: AUDIO_CONFIG.highWaterMark
