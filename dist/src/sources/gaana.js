@@ -41,7 +41,11 @@ export default class GaanaSource {
                     required: true,
                     download: 'complete',
                     minBytes: 500000,
-                    validFormats: [{ container: 'mpegts', codec: 'aac' }],
+                    validFormats: [
+                        { container: 'mpegts', codec: 'aac' },
+                        { container: 'WebM', codec: 'Opus' },
+                        { container: 'MP4', codec: 'AAC' }
+                    ],
                     decodeToEnd: true
                 }
             },
@@ -310,8 +314,14 @@ export default class GaanaSource {
                     .map((item) => this.asString(item.seo) || this.asString(item.id))
                     .filter((item) => Boolean(item));
                 const tracks = await this.getTracks(trackIdentifiers);
-                return tracks.length > 0
-                    ? { loadType: 'search', data: tracks }
+                if (tracks.length > 0) {
+                    return { loadType: 'search', data: tracks };
+                }
+                const mapped = items
+                    .map((item) => this.mapSearchTrackItem(item))
+                    .filter((item) => item !== null);
+                return mapped.length > 0
+                    ? { loadType: 'search', data: mapped }
                     : { loadType: 'empty', data: {} };
             }
             const results = items
@@ -379,18 +389,25 @@ export default class GaanaSource {
                 error: errorMsg
             };
         }
-        const container = 'mpegts';
-        const codec = 'aac';
+        const fallbackTrack = urlData.newTrack?.info ?? null;
+        const container = fallbackTrack
+            ? typeof urlData.format === 'string' && urlData.format
+                ? urlData.format
+                : 'WebM'
+            : 'mpegts';
+        const codec = fallbackTrack ? 'Opus' : 'aac';
         if (!streamSpec?.required) {
             return {
                 variant: variant.id,
                 resolved: true,
-                track: urlData.newTrack?.info || track,
+                track: fallbackTrack || track,
                 container,
                 codec
             };
         }
-        const streamResult = await this.loadStream(track, urlData.url, urlData.protocol, urlData.additionalData);
+        const streamResult = fallbackTrack && this.nodelink.sources
+            ? await this.nodelink.sources.getTrackStream(fallbackTrack, urlData.url, urlData.protocol, urlData.additionalData)
+            : await this.loadStream(track, urlData.url, urlData.protocol, urlData.additionalData);
         if (!('stream' in streamResult)) {
             return {
                 variant: variant.id,
@@ -401,8 +418,9 @@ export default class GaanaSource {
         return {
             variant: variant.id,
             resolved: true,
-            track: urlData.newTrack?.info || track,
+            track: fallbackTrack || track,
             stream: streamResult.stream,
+            httpStatus: 200,
             container,
             codec
         };
@@ -593,12 +611,58 @@ export default class GaanaSource {
         const data = await this.getJson({ type: 'songDetail', seokey }, `song/${seokey}`);
         const tracks = this.asArrayRecords(data?.tracks);
         const firstTrack = tracks[0];
-        if (!firstTrack)
+        if (firstTrack) {
+            const track = this.mapTrack(firstTrack);
+            if (track)
+                return { loadType: 'track', data: track };
+        }
+        // Fallback: when songDetail returns 403, resolve via Gaana's search API.
+        const keyword = seokey.replace(/-/g, ' ').trim();
+        if (!keyword)
             return { loadType: 'empty', data: {} };
-        const track = this.mapTrack(firstTrack);
-        return track
-            ? { loadType: 'track', data: track }
+        const searchData = await this.getJson({
+            country: 'IN',
+            page: 0,
+            type: 'search',
+            secType: 'track',
+            keyword
+        }, `search/${encodeURIComponent(seokey)}`);
+        const groups = this.asArrayRecords(searchData?.gr);
+        const trackGroup = groups.find((item) => this.asString(item.ty) === 'Track');
+        const items = this.asArrayRecords(trackGroup?.gd);
+        if (items.length === 0)
+            return { loadType: 'empty', data: {} };
+        const lowerKey = seokey.toLowerCase();
+        const exactMatch = items.find((item) => this.asString(item.seo)?.toLowerCase() === lowerKey);
+        const best = exactMatch ?? items[0];
+        if (!best)
+            return { loadType: 'empty', data: {} };
+        const fallbackTrack = this.mapSearchTrackItem(best);
+        return fallbackTrack
+            ? { loadType: 'track', data: fallbackTrack }
             : { loadType: 'empty', data: {} };
+    }
+    /**
+     * Maps a Gaana search `gd` track entry into a normalized TrackData object.
+     */
+    mapSearchTrackItem(item) {
+        const title = this.asString(item.ti) || this.asString(item.name);
+        if (!title)
+            return null;
+        const author = this.asString(item.sti) || 'Unknown Artist';
+        const trackId = this.asString(item.id) || this.asString(item.iid);
+        const seokey = this.asString(item.seo);
+        const artwork = this.asString(item.aw);
+        const isrc = this.asString(item.isrc);
+        return this.mapTrack({
+            track_title: title,
+            artist: author,
+            track_id: trackId,
+            seokey,
+            atw: artwork,
+            isrc,
+            duration: this.asNumber(item.duration) ?? 0
+        });
     }
     /**
      * Fetches and resolves a Gaana album.
