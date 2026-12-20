@@ -64,6 +64,7 @@ interface BandcampPlaylistTrack {
   artId?: number | string | null
   album?: { artId?: number | string | null } | null
   isStreamingDisabled?: boolean
+  streamUrl?: string | null
 }
 
 /**
@@ -313,7 +314,28 @@ export default class BandcampSource {
         return await this.resolvePlaylist(url)
       }
 
-      const pageData = await this.fetchPageData(url)
+      let pageData: {
+        tralbum: BandcampTralbumData | null
+        jsonLd: BandcampJsonLdData | null
+        rawPage: string
+      } | null = null
+      let fetchError: unknown = null
+
+      try {
+        pageData = await this.fetchPageData(url)
+      } catch (err) {
+        fetchError = err
+      }
+
+      if (!pageData && BANDCAMP_TRACK_PATTERN.test(url)) {
+        const apiResult = await this.resolveViaPlayerApi(url)
+        if (apiResult) return apiResult
+      }
+
+      if (fetchError) {
+        throw fetchError
+      }
+
       if (!pageData) {
         logger('warn', 'Sources', `Failed to fetch BandCamp page for: ${url}`)
         return { loadType: 'empty', data: {} }
@@ -551,44 +573,58 @@ export default class BandcampSource {
     }
 
     try {
+      if (track.identifier && /^\d+$/.test(track.identifier)) {
+        const tracklist = await this.fetchPlayerTracklist(
+          'track',
+          track.identifier
+        )
+        const apiStreamUrl = tracklist?.tracks?.[0]?.streamUrl
+        if (apiStreamUrl) {
+          return {
+            url: apiStreamUrl,
+            protocol: 'https',
+            format: 'mp3'
+          }
+        }
+      }
+
+      let streamUrl: string | null = null
+      let htmlError: string | null = null
+
       const { body, error, statusCode } = await makeRequest(track.uri, {
         method: 'GET',
         headers: REQUEST_HEADERS
       })
 
       if (error || statusCode !== 200) {
-        return {
-          loadType: 'error',
-          exception: {
-            message: `Failed to fetch track page: ${error ?? statusCode}`,
-            severity: 'fault',
-            cause: 'Request Failed'
-          }
+        htmlError = `Failed to fetch track page: ${error ?? statusCode}`
+      } else {
+        const page = this.getResponseText({ body })
+        if (page === null) {
+          htmlError = 'BandCamp returned an unreadable track page.'
+        } else if (page.includes(CHALLENGE_PAGE_MARKER)) {
+          htmlError = `BandCamp served a bot challenge page for: ${track.uri}`
+        } else {
+          streamUrl = this.extractStreamUrlFromPage(page, track.identifier)
         }
       }
 
-      const page = this.getResponseText({ body })
-      if (page === null) {
-        return {
-          loadType: 'error',
-          exception: {
-            message: 'BandCamp returned an unreadable track page.',
-            severity: 'fault',
-            cause: 'Invalid Response'
-          }
+      if (!streamUrl && BANDCAMP_TRACK_PATTERN.test(track.uri)) {
+        const itemId = await this.lookupItemIdByUrl(track.uri, 'track')
+        if (itemId !== null) {
+          const tracklist = await this.fetchPlayerTracklist('track', itemId)
+          streamUrl = tracklist?.tracks?.[0]?.streamUrl ?? null
         }
       }
-
-      // Try extracting stream URL from the structured tralbum data first.
-      const streamUrl = this.extractStreamUrlFromPage(page, track.identifier)
 
       if (!streamUrl) {
         return {
           loadType: 'error',
           exception: {
-            message: 'No stream URL was found in the page content.',
+            message:
+              htmlError ?? 'No stream URL was found in the page content.',
             severity: 'fault',
-            cause: 'Stream Extraction Failed'
+            cause: htmlError ? 'Request Failed' : 'Stream Extraction Failed'
           }
         }
       }
@@ -898,6 +934,194 @@ export default class BandcampSource {
     >(request.body)
 
     return response?.tracklist ?? response
+  }
+
+  /**
+   * Normalizes a Bandcamp URL for case- and query-insensitive comparison.
+   */
+  private normalizeBandcampUrl(rawUrl: string): string {
+    return rawUrl
+      .replace(/^https?:\/\//i, '')
+      .replace(/[?#].*$/, '')
+      .replace(/\/+$/, '')
+      .toLowerCase()
+  }
+
+  /**
+   * Looks up a Bandcamp track or album numeric ID by matching its canonical URL
+   * against the public autocomplete JSON API.
+   */
+  private async lookupItemIdByUrl(
+    url: string,
+    itemType: 'track' | 'album'
+  ): Promise<number | null> {
+    const match = url.match(BANDCAMP_TRACK_PATTERN)
+    if (!match) return null
+
+    const subdomain = match[1] ?? ''
+    const slug = (match[3] ?? '').replace(/-/g, ' ').trim()
+    const targetNormalized = this.normalizeBandcampUrl(url)
+    const queries = [`${subdomain} ${slug}`.trim(), slug].filter(
+      (q, i, arr) => q.length > 0 && arr.indexOf(q) === i
+    )
+
+    for (const searchText of queries) {
+      const request = await makeRequest(BANDCAMP_SEARCH_API_URL, {
+        method: 'POST',
+        disableBodyCompression: true,
+        headers: REQUEST_HEADERS,
+        body: {
+          search_text: searchText,
+          search_filter: itemType === 'track' ? 't' : 'a',
+          full_page: true,
+          fan_id: null
+        }
+      })
+
+      if (request.error || request.statusCode !== 200) continue
+
+      const response = this.getJsonBody<BandcampApiSearchResponse>(request.body)
+      const results = response?.auto?.results
+      if (!results?.length) continue
+
+      for (const item of results) {
+        const candidateUrl = item.item_url_path ?? ''
+        if (
+          candidateUrl &&
+          this.normalizeBandcampUrl(candidateUrl) === targetNormalized &&
+          item.id != null
+        ) {
+          const parsedId = Number(item.id)
+          if (Number.isFinite(parsedId)) return parsedId
+        }
+      }
+    }
+
+    return null
+  }
+
+  /**
+   * Fetches structured track/album metadata (including direct stream URLs)
+   * from Bandcamp's player JSON API.
+   */
+  private async fetchPlayerTracklist(
+    itemType: 'track' | 'album',
+    itemId: number | string
+  ): Promise<BandcampPlaylistTracklist | null> {
+    const numericId = Number(itemId)
+    const request = await makeRequest(
+      `${this.baseUrl}${BANDCAMP_PLAYER_API_PATH}`,
+      {
+        method: 'POST',
+        disableBodyCompression: true,
+        headers: REQUEST_HEADERS,
+        body: {
+          item_type: itemType,
+          item_id: Number.isFinite(numericId) ? numericId : itemId
+        }
+      }
+    )
+
+    if (request.error || request.statusCode !== 200) {
+      logger(
+        'warn',
+        'Sources',
+        `BandCamp player API request failed for ${itemType} ${itemId}: ${request.error ?? request.statusCode}`
+      )
+      return null
+    }
+
+    const response = this.getJsonBody<{
+      tracklist?: BandcampPlaylistTracklist
+    }>(request.body)
+
+    return response?.tracklist ?? null
+  }
+
+  /**
+   * Resolves a Bandcamp track or album URL through the public JSON APIs when
+   * the HTML page is blocked by a client challenge.
+   */
+  private async resolveViaPlayerApi(url: string): Promise<SourceResult | null> {
+    const match = url.match(BANDCAMP_TRACK_PATTERN)
+    if (!match) return null
+
+    const itemType = match[2] as 'track' | 'album'
+    const itemId = await this.lookupItemIdByUrl(url, itemType)
+    if (itemId === null) return null
+
+    const tracklist = await this.fetchPlayerTracklist(itemType, itemId)
+    if (!tracklist?.tracks?.length) return null
+
+    const fallbackArtwork = this.createPlaylistArtworkUrl(
+      tracklist.imageId,
+      tracklist.isArt
+    )
+    const fallbackAuthor =
+      this.normalizeText(tracklist.attribution?.name) ?? 'Unknown Artist'
+
+    if (itemType === 'album' || tracklist.tracks.length > 1) {
+      const tracks: TrackData[] = []
+
+      for (const item of tracklist.tracks) {
+        if (item.isStreamingDisabled) continue
+        tracks.push(
+          this.buildTrack({
+            identifier: String(item.id),
+            isSeekable: true,
+            author: this.normalizeText(item.artistName) ?? fallbackAuthor,
+            length: this.toDurationMilliseconds(item.duration),
+            isStream: false,
+            title: this.normalizeText(item.title),
+            uri: item.url ?? url,
+            artworkUrl:
+              this.createArtworkUrl(item.artId ?? item.album?.artId) ??
+              fallbackArtwork
+          })
+        )
+      }
+
+      if (tracks.length === 0) return { loadType: 'empty', data: {} }
+
+      const isAlbum = itemType === 'album'
+      const playlist: PlaylistData = {
+        info: {
+          name: this.normalizeText(tracklist.title) ?? 'BandCamp Playlist',
+          selectedTrack: 0
+        },
+        pluginInfo: {
+          type: isAlbum ? 'album' : 'playlist',
+          identifier: String(tracklist.itemId ?? itemId),
+          url: tracklist.itemUrl ?? url,
+          artworkUrl: fallbackArtwork,
+          author: fallbackAuthor,
+          isAlbum,
+          totalTracks: tracks.length
+        },
+        tracks
+      }
+
+      return { loadType: 'playlist', data: playlist }
+    }
+
+    const first = tracklist.tracks[0]
+    if (!first) return null
+
+    const track = this.buildTrack({
+      identifier: String(first.id),
+      isSeekable: true,
+      author: this.normalizeText(first.artistName) ?? fallbackAuthor,
+      length: this.toDurationMilliseconds(first.duration),
+      isStream: false,
+      title:
+        this.normalizeText(first.title) ?? this.normalizeText(tracklist.title),
+      uri: first.url ?? url,
+      artworkUrl:
+        this.createArtworkUrl(first.artId ?? first.album?.artId) ??
+        fallbackArtwork
+    })
+
+    return { loadType: 'track', data: track }
   }
 
   /**
