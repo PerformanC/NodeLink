@@ -33,7 +33,7 @@ export default class AmazonMusicSource {
                 metadata: {
                     title: { op: 'matches', value: 'Creep' },
                     author: { op: 'matches', value: 'Radiohead' },
-                    isrc: { op: 'exists', value: true }
+                    length: { op: 'at-least', value: 1 }
                 }
             }
         },

@@ -637,6 +637,16 @@ interface DeezerSourceManager {
    * Resolves a playable URL for a delegated track.
    */
   getTrackUrl: (track: TrackInfo) => Promise<TrackUrlResult>
+
+  /**
+   * Loads a stream for a delegated track.
+   */
+  getTrackStream: (
+    track: TrackInfo,
+    url: string,
+    protocol?: string,
+    additionalData?: Record<string, unknown>
+  ) => Promise<TrackStreamResult>
 }
 
 /**
@@ -710,7 +720,12 @@ export default class DeezerSource implements SourceVariantHandler {
           required: true,
           download: { mode: 'window', maxDurationMs: 5000, maxBytes: 131072 },
           minBytes: 8192,
-          validFormats: [{ container: 'MP3', codec: 'MP3' }]
+          validFormats: [
+          { container: 'MP3', codec: 'MP3' },
+          { container: 'WebM', codec: 'Opus' },
+          { container: 'MP4', codec: 'AAC' },
+          { container: 'FLAC', codec: 'FLAC' }
+        ]
         }
       },
       matrix: {
@@ -1367,28 +1382,42 @@ export default class DeezerSource implements SourceVariantHandler {
       }
     }
 
-    const container = 'MP3'
-    const codec = 'MP3'
+    const fallbackTrack =
+      'newTrack' in urlData && urlData.newTrack?.info
+        ? urlData.newTrack.info
+        : null
+    const container = fallbackTrack
+      ? typeof urlData.format === 'string' && urlData.format
+        ? urlData.format.toUpperCase()
+        : 'WebM'
+      : 'MP3'
+    const codec = fallbackTrack ? 'Opus' : 'MP3'
 
     if (!streamSpec?.required) {
       return {
         variant: variant.id,
         resolved: true,
-        track:
-          'newTrack' in urlData && urlData.newTrack
-            ? urlData.newTrack.info
-            : track,
+        track: fallbackTrack ?? track,
         container,
         codec
       }
     }
 
-    const streamResult = await this.loadStream(
-      track,
-      urlData.url,
-      'protocol' in urlData ? urlData.protocol : undefined,
-      'additionalData' in urlData ? urlData.additionalData : undefined
-    )
+    const sourceManager = this.getSourceManager()
+    const streamResult =
+      fallbackTrack && sourceManager
+        ? await sourceManager.getTrackStream(
+            fallbackTrack,
+            urlData.url,
+            'protocol' in urlData ? urlData.protocol : undefined,
+            'additionalData' in urlData ? urlData.additionalData : undefined
+          )
+        : await this.loadStream(
+            track,
+            urlData.url,
+            'protocol' in urlData ? urlData.protocol : undefined,
+            'additionalData' in urlData ? urlData.additionalData : undefined
+          )
 
     if (!('stream' in streamResult) || !streamResult.stream) {
       const errorMsg =

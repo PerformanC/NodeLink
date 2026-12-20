@@ -304,7 +304,12 @@ async function processAndValidateStream(variantResult, spec) {
             'null',
             '-'
         ]);
-        const audioValid = ffmpegStderr.trim().length === 0;
+        const stderrTrimmed = ffmpegStderr.trim();
+        const audioValid = stderrTrimmed.length === 0 ||
+            (!isComplete &&
+                !spec.decodeToEnd &&
+                Boolean(audioStream) &&
+                /truncated|unexpected eof|end of file|file ended prematurely|ebml|invalid data found when processing input/i.test(stderrTrimmed));
         if (spec.validFormats && spec.validFormats.length > 0) {
             const matchesFormat = spec.validFormats.some((fmt) => fmt.container.toLowerCase() === identifiedContainer.toLowerCase() &&
                 fmt.codec.toLowerCase() === identifiedCodec.toLowerCase());
@@ -335,7 +340,8 @@ async function processAndValidateStream(variantResult, spec) {
             container: identifiedContainer,
             codec: identifiedCodec,
             audioValid,
-            cleanedUp: false
+            cleanedUp: false,
+            ...(audioValid ? {} : { error: stderrTrimmed || 'Validation failed' })
         };
         return validationResult;
     }
@@ -611,10 +617,17 @@ async function main() {
     const filterArg = process.argv[3]?.toLowerCase();
     const rawSources = configObj.sources ?? {};
     const filteredSources = {};
+    const rawDefaultSearch = configObj.search?.defaultSource;
+    const defaultSearchNames = new Set((Array.isArray(rawDefaultSearch)
+        ? rawDefaultSearch
+        : rawDefaultSearch
+            ? [rawDefaultSearch]
+            : []).map((s) => String(s).toLowerCase()));
     for (const [key, val] of Object.entries(rawSources)) {
         if (targetArg) {
+            const lowerKey = key.toLowerCase();
             filteredSources[key] =
-                key.toLowerCase() === targetArg
+                lowerKey === targetArg || defaultSearchNames.has(lowerKey)
                     ? typeof val === 'object' && val !== null
                         ? { ...val, enabled: true }
                         : { enabled: true }
@@ -645,6 +658,7 @@ async function main() {
         }
     };
     const sourcesManager = new SourcesManager(managerContext);
+    managerContext.sources = sourcesManager;
     await sourcesManager.loadFolder();
     const candidateEntries = targetArg
         ? Array.from(sourcesManager.sources.entries()).filter(([name]) => name.toLowerCase() === targetArg)

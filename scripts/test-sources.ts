@@ -427,7 +427,15 @@ async function processAndValidateStream(
       '-'
     ])
 
-    const audioValid = ffmpegStderr.trim().length === 0
+    const stderrTrimmed = ffmpegStderr.trim()
+    const audioValid =
+      stderrTrimmed.length === 0 ||
+      (!isComplete &&
+        !spec.decodeToEnd &&
+        Boolean(audioStream) &&
+        /truncated|unexpected eof|end of file|file ended prematurely|ebml|invalid data found when processing input/i.test(
+          stderrTrimmed
+        ))
 
     if (spec.validFormats && spec.validFormats.length > 0) {
       const matchesFormat = spec.validFormats.some(
@@ -464,7 +472,8 @@ async function processAndValidateStream(
       container: identifiedContainer,
       codec: identifiedCodec,
       audioValid,
-      cleanedUp: false
+      cleanedUp: false,
+      ...(audioValid ? {} : { error: stderrTrimmed || 'Validation failed' })
     }
     return validationResult
   } catch (err) {
@@ -853,11 +862,21 @@ async function main(): Promise<void> {
 
   const rawSources = configObj.sources ?? {}
   const filteredSources: Record<string, unknown> = {}
+  const rawDefaultSearch = configObj.search?.defaultSource
+  const defaultSearchNames = new Set(
+    (Array.isArray(rawDefaultSearch)
+      ? rawDefaultSearch
+      : rawDefaultSearch
+        ? [rawDefaultSearch]
+        : []
+    ).map((s) => String(s).toLowerCase())
+  )
 
   for (const [key, val] of Object.entries(rawSources)) {
     if (targetArg) {
+      const lowerKey = key.toLowerCase()
       filteredSources[key] =
-        key.toLowerCase() === targetArg
+        lowerKey === targetArg || defaultSearchNames.has(lowerKey)
           ? typeof val === 'object' && val !== null
             ? { ...val, enabled: true }
             : { enabled: true }
@@ -892,6 +911,9 @@ async function main(): Promise<void> {
   }
 
   const sourcesManager = new SourcesManager(managerContext)
+  ;(
+    managerContext as SourcesManagerContext & { sources?: SourcesManager }
+  ).sources = sourcesManager
   await sourcesManager.loadFolder()
 
   const candidateEntries = targetArg

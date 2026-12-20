@@ -30,8 +30,8 @@ export default class BlueskySource {
                         value: 'september and october'
                     },
                     author: {
-                        op: 'matches',
-                        value: 'Blue'
+                        op: 'exists',
+                        value: true
                     },
                     sourceName: {
                         op: 'equals',
