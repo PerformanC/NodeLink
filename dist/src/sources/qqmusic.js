@@ -2,6 +2,7 @@ import { PassThrough } from 'node:stream';
 import { encodeTrack, getBestMatch, http1makeRequest, logger } from '../utils.js';
 const MUSICU_URL = 'https://u.y.qq.com/cgi-bin/musicu.fcg';
 const SEARCH_URL = 'https://c.y.qq.com/soso/fcgi-bin/client_search_cp';
+const SMARTBOX_SEARCH_URL = 'https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg';
 const ALBUM_URL = 'https://i.y.qq.com/v8/fcg-bin/fcg_v8_album_info_cp.fcg';
 const PLAYLIST_URL = 'https://i.y.qq.com/qzone-music/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg';
 const TOPLIST_URL = 'https://i.y.qq.com/v8/fcg-bin/fcg_v8_toplist_cp.fcg';
@@ -240,29 +241,46 @@ export default class QQMusicSource {
                 headers: this.buildHeaders(),
                 proxy: this.config?.proxy
             });
-            if (res.error || !res.body) {
-                return {
-                    loadType: 'error',
-                    exception: {
-                        message: res.error || 'Failed to fetch QQ Music search results',
-                        severity: 'fault'
-                    }
-                };
-            }
-            const body = typeof res.body === 'string'
-                ? JSON.parse(res.body)
-                : res.body;
-            const list = body?.data?.song?.list;
-            if (!list || list.length === 0) {
-                return {
-                    loadType: 'empty',
-                    data: {}
-                };
-            }
             const tracks = [];
-            for (const item of list) {
-                if (item.mid) {
-                    tracks.push(this.buildSongTrack(item));
+            if (res.statusCode === 200 && !res.error && res.body) {
+                const body = typeof res.body === 'string'
+                    ? JSON.parse(res.body)
+                    : res.body;
+                const list = body?.data?.song?.list;
+                if (list && list.length > 0) {
+                    for (const item of list) {
+                        if (item.mid) {
+                            tracks.push(this.buildSongTrack(item));
+                        }
+                    }
+                }
+            }
+            if (tracks.length === 0) {
+                const sbUrl = `${SMARTBOX_SEARCH_URL}?key=${encodeURIComponent(query)}&format=json`;
+                const sbRes = await http1makeRequest(sbUrl, {
+                    method: 'GET',
+                    headers: this.buildHeaders(),
+                    proxy: this.config?.proxy
+                });
+                if (sbRes.statusCode === 200 && !sbRes.error && sbRes.body) {
+                    const sbBody = typeof sbRes.body === 'string'
+                        ? JSON.parse(sbRes.body)
+                        : sbRes.body;
+                    const sbList = sbBody?.data?.song?.itemlist;
+                    if (sbList && sbList.length > 0) {
+                        for (const item of sbList) {
+                            if (item.mid) {
+                                tracks.push(this.buildSongTrack({
+                                    id: Number(item.id) || 0,
+                                    mid: item.mid,
+                                    name: item.name || 'Unknown Track',
+                                    singer: item.singer ? [{ name: item.singer }] : [],
+                                    interval: 0,
+                                    album: { mid: '', name: '' }
+                                }));
+                            }
+                        }
+                    }
                 }
             }
             if (tracks.length === 0) {

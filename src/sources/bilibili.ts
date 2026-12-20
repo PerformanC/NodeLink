@@ -1632,16 +1632,23 @@ export default class BilibiliSource
 
       const { durl, dash } = body.data
       let streamUrl: string | null = null
+      let backupUrls: string[] = []
       let type = 'mp4'
 
       if (dash) {
         if (dash.audio?.[0]) {
           streamUrl =
             dash.audio[0].base_url || dash.audio[0].backup_url?.[0] || null
+          backupUrls = (dash.audio[0].backup_url || []).filter(
+            (u): u is string => Boolean(u) && u !== streamUrl
+          )
           type = 'm4a'
         } else if (dash.video?.[0]) {
           streamUrl =
             dash.video[0].base_url || dash.video[0].backup_url?.[0] || null
+          backupUrls = (dash.video[0].backup_url || []).filter(
+            (u): u is string => Boolean(u) && u !== streamUrl
+          )
           type = 'mp4'
         }
       } else if (durl?.[0]) {
@@ -1656,6 +1663,9 @@ export default class BilibiliSource
         protocol: 'https',
         format: type,
         additionalData: {
+          bvid,
+          cid,
+          backupUrls,
           headers: {
             ...HEADERS,
             Cookie: this.buildCookieHeader()
@@ -1704,18 +1714,87 @@ export default class BilibiliSource
         }
       }
 
-      const res = await http1makeRequest(url, {
-        method: 'GET',
-        headers,
-        streamOnly: true,
-        proxy: this.config.network?.proxy
-      })
+      let lastStatus: number | string = 'unknown'
+      const tryOpenStream = async (
+        targetUrl: string
+      ): Promise<Readable | null> => {
+        const candidateRes = await http1makeRequest(targetUrl, {
+          method: 'GET',
+          headers,
+          streamOnly: true,
+          proxy: this.config.network?.proxy
+        })
 
-      if (res.error || !res.stream)
-        throw new Error(res.error || 'Failed to get stream.')
+        if (
+          !candidateRes.error &&
+          candidateRes.stream &&
+          (candidateRes.statusCode === 200 || candidateRes.statusCode === 206)
+        ) {
+          return candidateRes.stream as Readable
+        }
+
+        lastStatus = candidateRes.statusCode || candidateRes.error || 'unknown'
+        if (candidateRes.stream) {
+          ;(candidateRes.stream as Readable).destroy?.()
+        }
+        return null
+      }
+
+      let sourceStream = await tryOpenStream(url)
+
+      if (!sourceStream) {
+        const backupUrls = Array.isArray(additionalData?.backupUrls)
+          ? (additionalData.backupUrls as string[])
+          : []
+        for (const backupUrl of backupUrls) {
+          if (!backupUrl) continue
+          sourceStream = await tryOpenStream(backupUrl)
+          if (sourceStream) break
+        }
+      }
+
+      if (!sourceStream && additionalData?.bvid && additionalData?.cid) {
+        const bvid = String(additionalData.bvid)
+        const cid = String(additionalData.cid)
+        const durlRes = await http1makeRequest(
+          `https://api.bilibili.com/x/player/playurl?bvid=${encodeURIComponent(bvid)}&cid=${encodeURIComponent(cid)}&qn=16&fnval=1`,
+          {
+            method: 'GET',
+            headers: {
+              ...headers,
+              Referer: 'https://www.bilibili.com/'
+            },
+            proxy: this.config.network?.proxy
+          }
+        )
+        const durlBody =
+          typeof durlRes.body === 'string'
+            ? (JSON.parse(durlRes.body) as {
+                data?: { durl?: Array<{ url?: string; backup_url?: string[] }> }
+              })
+            : (durlRes.body as {
+                data?: { durl?: Array<{ url?: string; backup_url?: string[] }> }
+              })
+        const firstDurl = durlBody?.data?.durl?.[0]
+        const fallbackCandidates = [
+          firstDurl?.url,
+          ...(firstDurl?.backup_url || [])
+        ].filter((u): u is string => Boolean(u))
+
+        for (const candidateUrl of fallbackCandidates) {
+          sourceStream = await tryOpenStream(candidateUrl)
+          if (sourceStream) {
+            type = 'mp4'
+            break
+          }
+        }
+      }
+
+      if (!sourceStream) {
+        throw new Error(`Failed to get stream (HTTP ${lastStatus})`)
+      }
 
       const stream = new PassThrough()
-      const sourceStream = res.stream as Readable
 
       sourceStream.on('data', (chunk) => {
         if (!stream.write(chunk)) sourceStream.pause()

@@ -38,6 +38,8 @@ import {
 
 const MUSICU_URL = 'https://u.y.qq.com/cgi-bin/musicu.fcg'
 const SEARCH_URL = 'https://c.y.qq.com/soso/fcgi-bin/client_search_cp'
+const SMARTBOX_SEARCH_URL =
+  'https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg'
 const ALBUM_URL = 'https://i.y.qq.com/v8/fcg-bin/fcg_v8_album_info_cp.fcg'
 const PLAYLIST_URL =
   'https://i.y.qq.com/qzone-music/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg'
@@ -294,33 +296,77 @@ export default class QQMusicSource
         proxy: this.config?.proxy
       })
 
-      if (res.error || !res.body) {
-        return {
-          loadType: 'error',
-          exception: {
-            message: res.error || 'Failed to fetch QQ Music search results',
-            severity: 'fault'
+      const tracks: TrackData[] = []
+
+      if (res.statusCode === 200 && !res.error && res.body) {
+        const body =
+          typeof res.body === 'string'
+            ? (JSON.parse(res.body) as QQMusicSearchResponse)
+            : (res.body as QQMusicSearchResponse)
+
+        const list = body?.data?.song?.list
+        if (list && list.length > 0) {
+          for (const item of list) {
+            if (item.mid) {
+              tracks.push(this.buildSongTrack(item))
+            }
           }
         }
       }
 
-      const body =
-        typeof res.body === 'string'
-          ? (JSON.parse(res.body) as QQMusicSearchResponse)
-          : (res.body as QQMusicSearchResponse)
+      if (tracks.length === 0) {
+        const sbUrl = `${SMARTBOX_SEARCH_URL}?key=${encodeURIComponent(query)}&format=json`
+        const sbRes = await http1makeRequest(sbUrl, {
+          method: 'GET',
+          headers: this.buildHeaders(),
+          proxy: this.config?.proxy
+        })
 
-      const list = body?.data?.song?.list
-      if (!list || list.length === 0) {
-        return {
-          loadType: 'empty',
-          data: {}
-        }
-      }
+        if (sbRes.statusCode === 200 && !sbRes.error && sbRes.body) {
+          const sbBody =
+            typeof sbRes.body === 'string'
+              ? (JSON.parse(sbRes.body) as {
+                  data?: {
+                    song?: {
+                      itemlist?: Array<{
+                        id?: string | number
+                        mid?: string
+                        name?: string
+                        singer?: string
+                      }>
+                    }
+                  }
+                })
+              : (sbRes.body as {
+                  data?: {
+                    song?: {
+                      itemlist?: Array<{
+                        id?: string | number
+                        mid?: string
+                        name?: string
+                        singer?: string
+                      }>
+                    }
+                  }
+                })
 
-      const tracks: TrackData[] = []
-      for (const item of list) {
-        if (item.mid) {
-          tracks.push(this.buildSongTrack(item))
+          const sbList = sbBody?.data?.song?.itemlist
+          if (sbList && sbList.length > 0) {
+            for (const item of sbList) {
+              if (item.mid) {
+                tracks.push(
+                  this.buildSongTrack({
+                    id: Number(item.id) || 0,
+                    mid: item.mid,
+                    name: item.name || 'Unknown Track',
+                    singer: item.singer ? [{ name: item.singer }] : [],
+                    interval: 0,
+                    album: { mid: '', name: '' }
+                  })
+                )
+              }
+            }
+          }
         }
       }
 
