@@ -1388,6 +1388,19 @@ export class Player {
     }
   }
 
+  /**
+   * Shared near-end check for both the stuck and the finished-pipeline
+   * paths, so the threshold only lives in one place.
+   */
+  private _isNearTrackEnd(position: number, trackLength: number): boolean {
+    if (trackLength <= 0) return false
+    const audioStream = this._getAudioStream()
+    const playbackSpeed =
+      audioStream?.getEffectiveRate?.() ?? this._getTimescaleSpeed()
+    const endThreshold = playbackSpeed < 1.0 ? 5000 : 2000
+    return position >= trackLength - endThreshold
+  }
+
   private _realPosition(): number {
     const audioStream = this._getAudioStream()
 
@@ -1733,28 +1746,17 @@ export class Player {
           if (pipelineStream?.isPipelineFinished?.()) {
             // An HTTP source that dies mid-playback (403, connection reset, ...)
             // tears the pipeline down and leaves it "finished" without the track
-            // actually reaching its end. Only treat the finished pipeline as a
-            // natural trackEnd when the track is near its reported length (or
-            // has no known length, i.e. live streams); otherwise fall through
-            // to the stuck handling below so playback is recovered or the track
-            // is reported as stuck instead of silently ending.
+            // actually reaching its end. Decide with the pipeline's own consumed
+            // position when available: the packet-based position estimate can
+            // drift during starvation and falsely look near the track end.
             const finishedTrackLength = this.track.info.length
-            const finishedAudioStream = this._getAudioStream()
-            const finishedSpeed =
-              finishedAudioStream?.getEffectiveRate?.() ??
-              this._getTimescaleSpeed()
-            const finishedEndThreshold = finishedSpeed < 1.0 ? 5000 : 2000
+            const finishedPosition =
+              pipelineStream.getConsumedMs?.() ?? position
 
             if (
               finishedTrackLength > 0 &&
-              position < finishedTrackLength - finishedEndThreshold
+              this._isNearTrackEnd(finishedPosition, finishedTrackLength)
             ) {
-              logger(
-                'debug',
-                'Player',
-                `Player for guild ${this.guildId} is starving and the network stream finished early (${position}/${finishedTrackLength}ms). Treating as stuck.`
-              )
-            } else {
               logger(
                 'debug',
                 'Player',
@@ -1763,6 +1765,12 @@ export class Player {
               this.connection.stop(EndReasons.FINISHED)
               return false
             }
+
+            logger(
+              'debug',
+              'Player',
+              `Player for guild ${this.guildId} is starving and the network stream finished early (${finishedPosition}/${finishedTrackLength}ms). Treating as stuck.`
+            )
           }
 
           if (this.streamInfo?.format === 'mp4') {
@@ -1817,12 +1825,8 @@ export class Player {
           // this fixes it by treating as a natural "trackEnd"
           // for example: an audio is 200000ms long, it will only play until 199800ms before triggering a recovery
           const trackLength = this.track.info.length
-          const audioStream = this._getAudioStream()
-          const playbackSpeed =
-            audioStream?.getEffectiveRate?.() ?? this._getTimescaleSpeed()
-          const endThreshold = playbackSpeed < 1.0 ? 5000 : 2000
 
-          if (trackLength > 0 && position >= trackLength - endThreshold) {
+          if (this._isNearTrackEnd(position, trackLength)) {
             logger(
               'debug',
               'Player',
