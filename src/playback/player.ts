@@ -1740,7 +1740,8 @@ export class Player {
     )
       return false
 
-    const position = this._getPipelinePositionMs()
+    const position = this._realPosition()
+    const stallPosition = this._getPipelinePositionMs()
 
     const threshold = this.nodelink.options.playback.trackStuckThresholdMs ?? 0
     if (
@@ -1752,7 +1753,7 @@ export class Player {
       !this.isPaused &&
       this.connStatus === 'connected'
     ) {
-      if (this._lastPosition === position) {
+      if (this._lastPosition === stallPosition) {
         this._stuckTime +=
           this.nodelink.options.playback.playerUpdateInterval ?? 0
         if (this._stuckTime >= threshold && !this._isRecovering) {
@@ -1763,11 +1764,11 @@ export class Player {
           if (pipelineStream?.isPipelineFinished?.()) {
             // An HTTP source that dies mid-playback (403, connection reset, ...)
             // tears the pipeline down and leaves it "finished" without the track
-            // actually reaching its end. `position` already comes from the
+            // actually reaching its end. `stallPosition` already comes from the
             // pipeline's own consumption, so it excludes the silence frames
             // the voice library pads during starvation and cannot fake a
             // near-end here.
-            if (this._isNearTrackEnd(position, this.track.info.length)) {
+            if (this._isNearTrackEnd(stallPosition, this.track.info.length)) {
               logger(
                 'debug',
                 'Player',
@@ -1780,7 +1781,7 @@ export class Player {
             logger(
               'debug',
               'Player',
-              `Player for guild ${this.guildId} is starving and the network stream finished early (${position}/${this.track.info.length}ms). Treating as stuck.`
+              `Player for guild ${this.guildId} is starving and the network stream finished early (${stallPosition}/${this.track.info.length}ms). Treating as stuck.`
             )
           }
 
@@ -1837,11 +1838,11 @@ export class Player {
           // for example: an audio is 200000ms long, it will only play until 199800ms before triggering a recovery
           const trackLength = this.track.info.length
 
-          if (this._isNearTrackEnd(position, trackLength)) {
+          if (this._isNearTrackEnd(stallPosition, trackLength)) {
             logger(
               'debug',
               'Player',
-              `Player for guild ${this.guildId} is near track end (${position}/${trackLength}ms). Treating as natural finish instead of stuck.`
+              `Player for guild ${this.guildId} is near track end (${stallPosition}/${trackLength}ms). Treating as natural finish instead of stuck.`
             )
             this.connection.stop(EndReasons.FINISHED)
             return false
@@ -1870,6 +1871,7 @@ export class Player {
             {
               lastPosition: this._lastPosition,
               currentPosition: position,
+              pipelinePosition: stallPosition,
               stuckTime: stuckTime,
               threshold: threshold,
               connStatus: this.connStatus,
@@ -1882,7 +1884,7 @@ export class Player {
           )
           this._isRecovering = true
           this.stuckRecoveryCount++
-          this._positionAtRecoveryStart = position
+          this._positionAtRecoveryStart = stallPosition
 
           if (this.track.info.identifier && this.track.info.sourceName) {
             this.nodelink.trackCacheManager?.delete(
@@ -1944,17 +1946,20 @@ export class Player {
       }
     }
 
-    if (position !== this._lastPosition) {
+    if (stallPosition !== this._lastPosition) {
       this._lastStreamDataTime = Date.now()
       if (this.stuckRecoveryCount > 0) {
         const meaningfulAdvance = 2000
-        if (position - this._positionAtRecoveryStart >= meaningfulAdvance) {
+        if (
+          stallPosition - this._positionAtRecoveryStart >=
+          meaningfulAdvance
+        ) {
           this.stuckRecoveryCount = 0
         }
       }
     }
 
-    this._lastPosition = position
+    this._lastPosition = stallPosition
     this._syncLyrics()
 
     if (
@@ -3175,6 +3180,7 @@ export class Player {
     }
 
     this._cleanupCurrentAudioStream('legacy-seek', true)
+    this._resetAudioConsumptionBaseline(position)
 
     const resource = fetched.stream
 
