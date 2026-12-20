@@ -668,6 +668,16 @@ export default class InstagramSource
     const ogDescription = this._extractMetaContent(body, 'og:description')
     const ogImage = this._extractMetaContent(body, 'og:image')
 
+    if (ogTitle && /^login\s*[•·\-|]/i.test(ogTitle)) {
+      return {
+        data: null,
+        exception: {
+          message: 'Instagram audio page requires login.',
+          severity: 'common'
+        }
+      }
+    }
+
     if (!ogTitle && !ogDescription) {
       return {
         data: null,
@@ -1278,6 +1288,18 @@ export default class InstagramSource
       doc_id: '27776306792043877'
     }).toString()
 
+    const fallbackFromPage = async (
+      reason: string
+    ): Promise<InstagramFetchResult | null> => {
+      logger(
+        'debug',
+        'Sources',
+        `Instagram GraphQL failed for postId ${postId} (${reason}). Trying SSR HTML fallback...`
+      )
+      const pageResult = await this._fetchFromPostPage(postId, pathSegment)
+      return pageResult.data ? pageResult : null
+    }
+
     let response = null
     try {
       response = await http1makeRequest(this.apiConfig.apiUrl, {
@@ -1288,6 +1310,8 @@ export default class InstagramSource
       })
     } catch (e: unknown) {
       const message = e instanceof Error ? e.message : String(e)
+      const pageResult = await fallbackFromPage(message)
+      if (pageResult) return pageResult
       logger(
         'error',
         'Sources',
@@ -1306,6 +1330,8 @@ export default class InstagramSource
       const errorMsg =
         response.error ||
         `Polaris request failed with code ${response.statusCode}`
+      const pageResult = await fallbackFromPage(String(errorMsg))
+      if (pageResult) return pageResult
       return {
         data: null,
         exception: {
@@ -1321,6 +1347,8 @@ export default class InstagramSource
       try {
         responseData = JSON.parse(responseData.replace(/^for \(;;\);/, ''))
       } catch (_e) {
+        const pageResult = await fallbackFromPage('Invalid JSON response')
+        if (pageResult) return pageResult
         return {
           data: null,
           exception: {
@@ -1337,18 +1365,38 @@ export default class InstagramSource
           if_not_gated_logged_out?: InstagramPostMedia | null
         } | null
       }
+      errors?: Array<{ message?: string; code?: number }>
     } | null
+
     const media = data?.data?.xig_polaris_media?.if_not_gated_logged_out
     if (!media) {
+      const firstError = data?.errors?.[0]
+      const errorSummary = firstError?.message
+        ? `${firstError.message}${firstError.code ? ` (code ${firstError.code})` : ''}`
+        : 'Media not found or unavailable'
+      const pageResult = await fallbackFromPage(errorSummary)
+      if (pageResult) return pageResult
       return {
         data: null,
         exception: {
-          message: 'Media not found or unavailable (private/deleted?).',
+          message: firstError?.message
+            ? `Instagram GraphQL error: ${errorSummary}`
+            : 'Media not found or unavailable (private/deleted?).',
           severity: 'common'
         }
       }
     }
 
+    return this._buildTrackResultFromMedia(media)
+  }
+
+  /**
+   * Converts a normalized Instagram media node (from GraphQL or SSR JSON)
+   * into an `InstagramFetchResult`.
+   */
+  private _buildTrackResultFromMedia(
+    media: InstagramPostMedia
+  ): InstagramFetchResult {
     let videoNode = media
     const carouselMedia = media.carousel_media
     if (Array.isArray(carouselMedia)) {
@@ -1397,6 +1445,125 @@ export default class InstagramSource
         isSeekable: true
       },
       exception: null
+    }
+  }
+
+  /**
+   * Recursively searches parsed Instagram SSR JSON for a media node with video data.
+   */
+  private _findMediaInSsrJson(
+    node: unknown,
+    depth = 0
+  ): InstagramPostMedia | null {
+    if (!node || typeof node !== 'object' || depth > 16) return null
+
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        const found = this._findMediaInSsrJson(item, depth + 1)
+        if (found) return found
+      }
+      return null
+    }
+
+    const record = node as Record<string, unknown>
+    if (
+      Array.isArray(record.video_versions) &&
+      record.video_versions.length > 0
+    ) {
+      return record as unknown as InstagramPostMedia
+    }
+    if (
+      Array.isArray(record.carousel_media) &&
+      record.carousel_media.some(
+        (item) =>
+          Array.isArray((item as InstagramPostMedia)?.video_versions) &&
+          ((item as InstagramPostMedia).video_versions?.length ?? 0) > 0
+      )
+    ) {
+      return record as unknown as InstagramPostMedia
+    }
+
+    for (const value of Object.values(record)) {
+      const found = this._findMediaInSsrJson(value, depth + 1)
+      if (found) return found
+    }
+
+    return null
+  }
+
+  /**
+   * Fallback resolver that extracts embedded SSR JSON media metadata directly
+   * from the public Instagram post/reel HTML page when GraphQL is rate-limited.
+   */
+  private async _fetchFromPostPage(
+    postId: string,
+    pathSegment?: string
+  ): Promise<InstagramFetchResult> {
+    const segment = pathSegment === 'p' ? 'p' : 'reel'
+    const url = `https://www.instagram.com/${segment}/${postId}/`
+
+    try {
+      const response = await http1makeRequest(url, {
+        method: 'GET',
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          Accept:
+            'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
+          'Sec-Fetch-Mode': 'navigate',
+          'Sec-Fetch-Dest': 'document'
+        }
+      })
+
+      if (response.statusCode !== 200 || typeof response.body !== 'string') {
+        return {
+          data: null,
+          exception: {
+            message: `Instagram page request failed with status ${response.statusCode}`,
+            severity: 'common'
+          }
+        }
+      }
+
+      const scriptRegex =
+        /<script[^>]*type="application\/json"[^>]*>([\s\S]*?)<\/script>/gi
+      for (const match of response.body.matchAll(scriptRegex)) {
+        const rawJson = match[1]
+        if (
+          !rawJson ||
+          (!rawJson.includes('video_versions') &&
+            !rawJson.includes('carousel_media'))
+        ) {
+          continue
+        }
+        try {
+          const parsed = JSON.parse(rawJson)
+          const media = this._findMediaInSsrJson(parsed)
+          if (media) {
+            return this._buildTrackResultFromMedia(media)
+          }
+        } catch {
+          // Skip non-matching or malformed JSON script blocks.
+        }
+      }
+
+      return {
+        data: null,
+        exception: {
+          message: 'Media not found in Instagram page HTML.',
+          severity: 'common'
+        }
+      }
+    } catch (e: unknown) {
+      const message = e instanceof Error ? e.message : String(e)
+      return {
+        data: null,
+        exception: {
+          message: `Instagram page fallback failed: ${message}`,
+          severity: 'fault'
+        }
+      }
     }
   }
 
