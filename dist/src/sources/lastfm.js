@@ -153,6 +153,7 @@ export default class LastFMSource {
     searchTerms;
     maxSearchResults;
     apiKey;
+    proApiWarned = false;
     constructor(nodelink) {
         this.nodelink = nodelink;
         this.config = this.getConfig();
@@ -202,6 +203,17 @@ export default class LastFMSource {
         const url = `${LASTFM_API_BASE}?${query.toString()}`;
         const response = await http1makeRequest(url, { method: 'GET' });
         if (response.error || response.statusCode !== 200) {
+            if (response.statusCode === 403 && !this.proApiWarned) {
+                const bodyText = typeof response.body === 'string'
+                    ? response.body
+                    : JSON.stringify(response.body ?? '');
+                if (bodyText.includes('"error":33') ||
+                    bodyText.includes('"error": 33') ||
+                    bodyText.includes('Pro Required')) {
+                    this.proApiWarned = true;
+                    logger('warn', 'LastFM', 'Last.fm API returned 403 (Pro Required, error 33). Configure a Last.fm Pro apiKey in sources.lastfm.apiKey to enable full API support.');
+                }
+            }
             return null;
         }
         const body = response.body;
@@ -411,7 +423,10 @@ export default class LastFMSource {
         const rawTracks = payload?.toptracks?.track ||
             [];
         const trackList = Array.isArray(rawTracks) ? rawTracks : [rawTracks];
-        const tracks = this.buildTrackList(trackList, artist);
+        let tracks = this.buildTrackList(trackList, artist);
+        if (tracks.length === 0) {
+            tracks = await this.resolveArtistFromHtml(artist, url);
+        }
         if (tracks.length === 0) {
             return { loadType: 'empty', data: {} };
         }
@@ -431,6 +446,48 @@ export default class LastFMSource {
                 tracks
             }
         };
+    }
+    async resolveArtistFromHtml(artist, url) {
+        try {
+            const res = await http1makeRequest(url, {
+                method: 'GET',
+                headers: {
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                    Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+                }
+            });
+            if (res.error ||
+                res.statusCode !== 200 ||
+                typeof res.body !== 'string' ||
+                res.body.includes('<title>Client Challenge</title>')) {
+                return [];
+            }
+            const seen = new Set();
+            const rawTracks = [];
+            const regex = /href="(\/music\/([^"/?#]+)\/_\/([^"?#]+))"/g;
+            for (const match of res.body.matchAll(regex)) {
+                const trackPath = match[1];
+                const rawArtist = match[2];
+                const rawTitle = match[3];
+                if (!trackPath || !rawTitle)
+                    continue;
+                const key = trackPath.toLowerCase();
+                if (seen.has(key))
+                    continue;
+                seen.add(key);
+                rawTracks.push({
+                    name: sanitizeSegment(rawTitle),
+                    artist: rawArtist ? sanitizeSegment(rawArtist) : artist,
+                    url: `https://www.last.fm${trackPath}`
+                });
+                if (rawTracks.length >= this.maxSearchResults)
+                    break;
+            }
+            return this.buildTrackList(rawTracks, artist);
+        }
+        catch {
+            return [];
+        }
     }
     async resolveTagTracks(tag, url) {
         const payload = await this.callApi('tag.getTopTracks', {
