@@ -2077,15 +2077,20 @@ export default class WorkerManager {
     timeoutOverride?: number
   ): void {
     const ownsPlayerState = PLAYER_STATE_COMMANDS.has(type)
+    // A timeout does not cancel work in the playback worker. Replaying a
+    // seek tears down the very stream the first request is still opening.
+    const isSeek = type === 'playerCommand' && payload?.command === 'seek'
     const requestId = crypto.randomBytes(16).toString('hex')
     const timeoutMs =
       typeof timeoutOverride === 'number' &&
       Number.isFinite(timeoutOverride) &&
       timeoutOverride > 0
         ? timeoutOverride
-        : isFast
-          ? this.fastCommandTimeout
-          : this.commandTimeout
+        : isSeek
+          ? Math.max(this.commandTimeout, 9000)
+          : isFast
+            ? this.fastCommandTimeout
+            : this.commandTimeout
     const startTime = Date.now()
 
     const timeout = setTimeout(() => {
@@ -2097,6 +2102,7 @@ export default class WorkerManager {
       }
 
       if (
+        !isSeek &&
         retryCount < this.maxRetries &&
         (worker.isConnected() || this.commandSockets.has(worker.id))
       ) {
@@ -2271,7 +2277,7 @@ export default class WorkerManager {
       clearTimeout(timeout)
       this.pendingRequests.delete(requestId)
 
-      if (retryCount < this.maxRetries) {
+      if (!isSeek && retryCount < this.maxRetries) {
         logger(
           'error',
           'Cluster',
