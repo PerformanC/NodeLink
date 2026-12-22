@@ -5,7 +5,6 @@ import https from 'node:https'
 import inspector from 'node:inspector/promises'
 import type { Socket } from 'node:net'
 import net from 'node:net'
-import { resolve as resolvePath } from 'node:path'
 import {
   createHistogram,
   monitorEventLoopDelay,
@@ -13,8 +12,8 @@ import {
   type RecordableHistogram
 } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
-import { pathToFileURL } from 'node:url'
 import v8 from 'node:v8'
+import { resolveRootConfigUrl } from '../bootstrap/config.ts'
 import { getUnsupportedProfilerAction } from '../bootstrap/runtime.ts'
 import type PluginManager from '../managers/pluginManager.ts'
 import type { PluginManagerContext } from '../managers/pluginManager.ts'
@@ -80,9 +79,6 @@ const getHeapSpaces = (): Array<{
     spaceAvailableSize: space.space_available_size,
     physicalSpaceSize: space.physical_space_size
   }))
-
-const resolveRootConfigUrl = (fileName: string): string =>
-  pathToFileURL(resolvePath(process.cwd(), fileName)).href
 
 /**
  * Loads NodeLink configuration

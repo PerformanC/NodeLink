@@ -26,7 +26,18 @@ interface ConfigModuleExport {
   config?: NodelinkConfig
 }
 
-function _resolveConfigPath(fileName: string): string {
+/**
+ * @internal
+ * @param fileName Configuration candidate used by the server or a worker.
+ * @returns The embedded defaults URL for AOT or a working-directory file URL.
+ */
+export function resolveRootConfigUrl(fileName: string): string {
+  if (
+    fileName === 'config.default.ts' &&
+    globalThis.Bun?.isStandaloneExecutable
+  ) {
+    return new URL('../../config.default.ts', import.meta.url).href
+  }
   const absolutePath = resolvePath(process.cwd(), fileName)
   return pathToFileURL(absolutePath).href
 }
@@ -56,7 +67,7 @@ async function _tryImportConfigFile(
   for (const fileName of candidates) {
     try {
       const module = (await import(
-        _resolveConfigPath(fileName)
+        resolveRootConfigUrl(fileName)
       )) as ConfigModuleExport
       return { module, fileName }
     } catch (error) {

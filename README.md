@@ -257,6 +257,21 @@ The native `Bun.serve` path is still marked experimental in the runtime, so keep
 bun test src/server/bunServer.test.ts
 ```
 
+### Build a standalone executable with Bun AOT
+
+[Bun AOT compilation](https://bun.com/docs/compiler/aot) requires Bun **1.5.0 or newer**. Build on the same operating system and architecture as the target machine. From the repository root:
+
+```sh
+bun install
+bun run build:aot
+```
+
+Copy `compiled/nodelink.exe` (Windows) or `compiled/nodelink` (Linux/macOS) to your deployment directory.
+
+The executable embeds the defaults. Put your own `config.ts` or `config.js` and optional `plugins/` in the working directory. **Set a private password before exposing the server.** Start with `.\nodelink.exe` or `./nodelink` from that directory. Only use trusted configuration and plugins. Rebuild to update NodeLink.
+
+[Bun limits imports from disk](https://bun.com/docs/compiler/compatibility): a plugin or config file loaded at runtime cannot import modules compiled into the executable. The build also omits function source to reduce binary size, so `Function.prototype.toString()` cannot recover compiled source. Use `bun run start:bun` if a plugin needs either capability.
+
 ---
 
 ## A little look under the hood

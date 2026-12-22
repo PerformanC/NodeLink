@@ -22,7 +22,16 @@ import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { deepMerge, findMissingConfigKeys, migrateConfig, persistConfig, reconcileConfigOnDisk } from '../modules/config/configMigration.js';
 import { applyEnvOverrides, logger } from '../utils.js';
-function _resolveConfigPath(fileName) {
+/**
+ * @internal
+ * @param fileName Configuration candidate used by the server or a worker.
+ * @returns The embedded defaults URL for AOT or a working-directory file URL.
+ */
+export function resolveRootConfigUrl(fileName) {
+    if (fileName === 'config.default.ts' &&
+        globalThis.Bun?.isStandaloneExecutable) {
+        return new URL('../../config.default.ts', import.meta.url).href;
+    }
     const absolutePath = resolvePath(process.cwd(), fileName);
     return pathToFileURL(absolutePath).href;
 }
@@ -39,7 +48,7 @@ function _extractConfigFromModule(module, fileName) {
 async function _tryImportConfigFile(candidates) {
     for (const fileName of candidates) {
         try {
-            const module = (await import(__rewriteRelativeImportExtension(_resolveConfigPath(fileName))));
+            const module = (await import(__rewriteRelativeImportExtension(resolveRootConfigUrl(fileName))));
             return { module, fileName };
         }
         catch (error) {

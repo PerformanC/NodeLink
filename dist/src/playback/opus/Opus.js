@@ -25,9 +25,10 @@ let ACTIVE_LIB = null;
 const _getLib = () => {
     if (ACTIVE_LIB)
         return ACTIVE_LIB;
+    const primary = '@toddynnn/voice-opus';
     const libs = [
         // biome-ignore lint: TypeScript requires bracket access for index signatures
-        { name: '@toddynnn/voice-opus', pick: (m) => m['OpusEncoder'] },
+        { name: primary, pick: (m) => m['OpusEncoder'] },
         // biome-ignore lint: TypeScript requires bracket access for index signatures
         { name: 'toddy-mediaplex', pick: (m) => m['OpusEncoder'] },
         // biome-ignore lint: TypeScript requires bracket access for index signatures
@@ -36,7 +37,8 @@ const _getLib = () => {
     ];
     for (const l of libs) {
         try {
-            const mod = require(l.name);
+            /* INFO: Bun AOT needs a constant require path to embed the encoder. */
+            const mod = (l.name === primary ? require(primary) : require(l.name));
             const Encoder = l.pick(mod);
             if (Encoder) {
                 ACTIVE_LIB = { name: l.name, Encoder };

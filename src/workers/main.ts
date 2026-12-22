@@ -4,11 +4,10 @@ import fsPromises from 'node:fs/promises'
 import inspector from 'node:inspector'
 import net from 'node:net'
 import os from 'node:os'
-import { resolve as resolvePath } from 'node:path'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
-import { pathToFileURL } from 'node:url'
 import v8 from 'node:v8'
 
+import { resolveRootConfigUrl } from '../bootstrap/config.ts'
 import { getUnsupportedProfilerAction } from '../bootstrap/runtime.ts'
 import CredentialManager from '../managers/credentialManager.ts'
 import type LyricsManager from '../managers/lyricsManager.ts'
@@ -109,8 +108,6 @@ try {
 } catch (_e: unknown) {}
 
 let config: NodeLinkConfig
-const resolveRootConfigUrl = (fileName: string): string =>
-  pathToFileURL(resolvePath(process.cwd(), fileName)).href
 const resolveConfigExport = (
   importedModule: Record<string, unknown>,
   fileName: string

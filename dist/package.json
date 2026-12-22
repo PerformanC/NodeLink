@@ -7,6 +7,7 @@
         "start:experimental": "node --dns-result-order=ipv4first src/index.ts",
         "start:dist": "node --dns-result-order=ipv4first dist/src/index.js",
         "start:bun": "bun run --dns-result-order=ipv4first src/index.ts",
+        "build:aot": "bun scripts/compile.ts",
         "type-check": "tsrs --noEmit",
         "prepare": "husky"
     },

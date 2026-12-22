@@ -21,11 +21,10 @@ import http from 'node:http';
 import https from 'node:https';
 import inspector from 'node:inspector/promises';
 import net from 'node:net';
-import { resolve as resolvePath } from 'node:path';
 import { createHistogram, monitorEventLoopDelay, performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
-import { pathToFileURL } from 'node:url';
 import v8 from 'node:v8';
+import { resolveRootConfigUrl } from '../bootstrap/config.js';
 import { getUnsupportedProfilerAction } from '../bootstrap/runtime.js';
 import { migrateConfig } from '../modules/config/configMigration.js';
 import { createPcmResponse } from '../playback/pcmRange.js';
@@ -48,7 +47,6 @@ const getHeapSpaces = () => v8.getHeapSpaceStatistics().map((space) => ({
     spaceAvailableSize: space.space_available_size,
     physicalSpaceSize: space.physical_space_size
 }));
-const resolveRootConfigUrl = (fileName) => pathToFileURL(resolvePath(process.cwd(), fileName)).href;
 /**
  * Loads NodeLink configuration
  * @returns Configuration object

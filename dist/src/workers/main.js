@@ -21,10 +21,9 @@ import fsPromises from 'node:fs/promises';
 import inspector from 'node:inspector';
 import net from 'node:net';
 import os from 'node:os';
-import { resolve as resolvePath } from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
-import { pathToFileURL } from 'node:url';
 import v8 from 'node:v8';
+import { resolveRootConfigUrl } from '../bootstrap/config.js';
 import { getUnsupportedProfilerAction } from '../bootstrap/runtime.js';
 import CredentialManager from '../managers/credentialManager.js';
 import PluginManager from '../managers/pluginManager.js';
@@ -67,7 +66,6 @@ try {
 }
 catch (_e) { }
 let config;
-const resolveRootConfigUrl = (fileName) => pathToFileURL(resolvePath(process.cwd(), fileName)).href;
 const resolveConfigExport = (importedModule, fileName) => {
     const candidate = importedModule.default ??
         importedModule.config;

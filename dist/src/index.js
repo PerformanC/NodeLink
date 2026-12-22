@@ -317,15 +317,22 @@ class NodelinkServer extends EventEmitter {
         return this.sourceWorkerManager?.execute('getSources', {}) ?? [];
     }
 }
-setupProcessGuards();
-const { config, clusterEnabled } = await loadBootstrapConfig();
-if (!cluster.isWorker) {
-    printSupportGuidelines();
-    printStartupBanner(String(getVersion()), clusterEnabled);
-    await checkPostUpdateNotice();
-    await checkUpdates(config);
+/* INFO: Spawning the compiled executable re-enters this file for source workers. */
+if (globalThis.Bun?.isStandaloneExecutable &&
+    process.env.WORKER_TYPE === 'source') {
+    await import('./workers/source.js');
 }
-await startNodeLink({ config, clusterEnabled });
+else {
+    setupProcessGuards();
+    const { config, clusterEnabled } = await loadBootstrapConfig();
+    if (!cluster.isWorker) {
+        printSupportGuidelines();
+        printStartupBanner(String(getVersion()), clusterEnabled);
+        await checkPostUpdateNotice();
+        await checkUpdates(config);
+    }
+    await startNodeLink({ config, clusterEnabled });
+}
 async function startNodeLink({ config, clusterEnabled }) {
     if (clusterEnabled && cluster.isWorker) {
         await import('./workers/main.js');

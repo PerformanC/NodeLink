@@ -37,12 +37,13 @@ let ACTIVE_LIB: OpusLibrary | null = null
 
 const _getLib = (): OpusLibrary => {
   if (ACTIVE_LIB) return ACTIVE_LIB
+  const primary = '@toddynnn/voice-opus'
   const libs: Array<{
     name: string
     pick: (mod: Record<string, unknown>) => unknown
   }> = [
     // biome-ignore lint: TypeScript requires bracket access for index signatures
-    { name: '@toddynnn/voice-opus', pick: (m) => m['OpusEncoder'] },
+    { name: primary, pick: (m) => m['OpusEncoder'] },
     // biome-ignore lint: TypeScript requires bracket access for index signatures
     { name: 'toddy-mediaplex', pick: (m) => m['OpusEncoder'] },
     // biome-ignore lint: TypeScript requires bracket access for index signatures
@@ -52,7 +53,10 @@ const _getLib = (): OpusLibrary => {
 
   for (const l of libs) {
     try {
-      const mod = require(l.name) as Record<string, unknown>
+      /* INFO: Bun AOT needs a constant require path to embed the encoder. */
+      const mod = (
+        l.name === primary ? require(primary) : require(l.name)
+      ) as Record<string, unknown>
       const Encoder = l.pick(mod) as OpusLibrary['Encoder']
       if (Encoder) {
         ACTIVE_LIB = { name: l.name, Encoder }
