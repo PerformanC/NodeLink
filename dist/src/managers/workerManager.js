@@ -1430,14 +1430,19 @@ export default class WorkerManager {
     }
     _executeCommand(worker, type, payload, resolve, reject, retryCount, isFast, timeoutOverride) {
         const ownsPlayerState = PLAYER_STATE_COMMANDS.has(type);
+        // A timeout does not cancel work in the playback worker. Replaying a
+        // seek tears down the very stream the first request is still opening.
+        const isSeek = type === 'playerCommand' && payload?.command === 'seek';
         const requestId = crypto.randomBytes(16).toString('hex');
         const timeoutMs = typeof timeoutOverride === 'number' &&
             Number.isFinite(timeoutOverride) &&
             timeoutOverride > 0
             ? timeoutOverride
-            : isFast
-                ? this.fastCommandTimeout
-                : this.commandTimeout;
+            : isSeek
+                ? Math.max(this.commandTimeout, 9000)
+                : isFast
+                    ? this.fastCommandTimeout
+                    : this.commandTimeout;
         const startTime = Date.now();
         const timeout = setTimeout(() => {
             this.pendingRequests.delete(requestId);
@@ -1445,7 +1450,8 @@ export default class WorkerManager {
             if (nodelink?.statsManager?.incrementCommandTimeout) {
                 nodelink.statsManager.incrementCommandTimeout(type);
             }
-            if (retryCount < this.maxRetries &&
+            if (!isSeek &&
+                retryCount < this.maxRetries &&
                 (worker.isConnected() || this.commandSockets.has(worker.id))) {
                 logger('warn', 'Cluster', `Command timeout (${timeoutMs}ms) for command '${type}' with payload:`, payload, `, retrying... (${retryCount + 1}/${this.maxRetries})`);
                 if (nodelink?.statsManager?.incrementCommandRetry) {
@@ -1555,7 +1561,7 @@ export default class WorkerManager {
         catch (error) {
             clearTimeout(timeout);
             this.pendingRequests.delete(requestId);
-            if (retryCount < this.maxRetries) {
+            if (!isSeek && retryCount < this.maxRetries) {
                 logger('error', 'Cluster', `Send error: ${getErrorMessage(error)}, retrying...`);
                 const nodelink = getGlobalNodelink();
                 if (nodelink?.statsManager?.incrementCommandRetry) {

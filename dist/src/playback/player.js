@@ -1491,6 +1491,8 @@ export class Player {
             urlData.protocol !== 'sabr' &&
             urlData.protocol !== 'hls' &&
             urlData.protocol !== 'dash';
+        const needsRange = position > 0 && resolvedSourceName === 'http';
+        let rangeError;
         const seekUrl = seekEligible ? urlData.url : undefined;
         if (seekUrl) {
             await getStreamProcessor();
@@ -1511,11 +1513,19 @@ export class Player {
                 return false;
             }
             if ('exception' in seekResult) {
-                logger('error', 'Player', `Seekeable resource creation failed for guild ${this.guildId}: ${seekResult.exception.message}. Falling back to old method.`);
+                rangeError = seekResult.exception.message;
+                logger('error', 'Player', `Seekeable resource creation failed for guild ${this.guildId}: ${rangeError}`);
             }
             else {
                 resource = seekResult;
             }
+        }
+        // HTTP.loadStream starts at byte zero even when given a startTime.
+        // Only commit the new playback clock if the range opener succeeded.
+        if (!resource && needsRange) {
+            if (!suppressErrorEvents)
+                this._onError(new Error(rangeError ?? 'Cannot open HTTP audio at the requested position'));
+            return false;
         }
         if (!resource) {
             const fetched = await this._fetchResource(this.track.info, urlData, position, false, false, false, signal);
@@ -1965,13 +1975,17 @@ export class Player {
         if (!this.track)
             return false;
         const seekTrack = this.track;
+        const revision = this._playbackRevision;
+        const isStale = () => this.destroying ||
+            this.track !== seekTrack ||
+            revision !== this._playbackRevision;
         if (this.nodelink.options?.playback.mix?.enabled !== false) {
             await this._ensureAudioMixer();
-            if (this.destroying || this.track !== seekTrack)
+            if (isStale())
                 return false;
         }
         await getStreamProcessor();
-        if (this.destroying || this.track !== seekTrack)
+        if (isStale())
             return false;
         const seekResourceFactory = createSeekeableAudioResource;
         if (!seekResourceFactory) {
@@ -2003,7 +2017,7 @@ export class Player {
                             audioTrackId: this.track?.audioTrackId
                         };
                     const fresh = await this.nodelink.sources.getTrackUrl(youtubeTrackInfo, undefined, true);
-                    if (this.destroying || this.track !== seekTrack)
+                    if (isStale())
                         return false;
                     if (!fresh.exception && fresh.url && this.track) {
                         const oldUrl = url;
@@ -2022,7 +2036,7 @@ export class Player {
                     logger('debug', 'Player', `YouTube URL refresh for seek threw: ${e.message}`);
                 }
             }
-            if (this.destroying || this.track !== seekTrack)
+            if (isStale())
                 return false;
             if (!url)
                 return false;
@@ -2031,7 +2045,7 @@ export class Player {
             const resourceResult = await seekResourceFactory(this.guildId, url, position, endTime, this.nodelink, this.filters, this, this.volumePercent / 100, !isVolProtectedSupport ? null : this.audioMixer, false, this.loudnessNormalizer, this._getCrossfadeConfig() !== null, !isVolProtectedSupport
                 ? 'legacy'
                 : this.getAudioProcessingMode(seekTrack.info));
-            if (this.destroying || this.track !== seekTrack) {
+            if (isStale()) {
                 if (!('exception' in resourceResult))
                     resourceResult.destroy();
                 return false;
@@ -2039,11 +2053,6 @@ export class Player {
             if (resourceResult.exception) {
                 const exception = resourceResult.exception;
                 logger('error', 'Player', `Seekeable resource creation failed for guild ${this.guildId}: ${exception.message}. Falling back to old method.`);
-                this.emitEvent(GatewayEvents.TRACK_EXCEPTION, {
-                    track: this.track,
-                    exception
-                });
-                this._emitTrackEnd(EndReasons.LOAD_FAILED);
                 return this._legacySeek(position, endTime);
             }
             const resource = resourceResult;
@@ -2058,8 +2067,8 @@ export class Player {
             this._cleanupCurrentAudioStream('seekeable-seek', true);
             this._resetAudioConsumptionBaseline(position);
             this.connection?.play(resource);
-            await this.waitEvent('playerStateChange', (s) => s.status === 'playing');
-            if (this.destroying || this.track !== seekTrack) {
+            await this.waitEvent('playerStateChange', (s) => s.status === 'playing', undefined, resource.stream ?? undefined);
+            if (isStale()) {
                 resource.destroy();
                 return false;
             }
@@ -2071,19 +2080,10 @@ export class Player {
         }
         catch (e) {
             /* INFO: A failed seek for the previous track must not start a legacy seek on its replacement. */
-            if (this.destroying || this.track !== seekTrack)
+            if (isStale())
                 return false;
             const err = e;
             logger('error', 'Player', `An unexpected error occurred during seekeable seek for guild ${this.guildId}: ${err.message}. Falling back to old method.`);
-            this.emitEvent(GatewayEvents.TRACK_EXCEPTION, {
-                track: this.track,
-                exception: {
-                    message: err.message,
-                    severity: 'fault',
-                    cause: 'UNKNOWN_ERROR'
-                }
-            });
-            this._emitTrackEnd(EndReasons.LOAD_FAILED);
             return this._legacySeek(position, endTime);
         }
     }
@@ -2094,6 +2094,10 @@ export class Player {
         if (!this.track)
             return false;
         const seekTrack = this.track;
+        const revision = this._playbackRevision;
+        const isStale = () => this.destroying ||
+            this.track !== seekTrack ||
+            revision !== this._playbackRevision;
         if (position < 0 ||
             (this.track.info.length > 0 && position > this.track.info.length)) {
             return false;
@@ -2106,13 +2110,19 @@ export class Player {
             audioTrackId: this.track.audioTrackId
         };
         const urlData = await this.nodelink.sources.getTrackUrl(trackInfo, undefined, this._isRecovering);
-        if (this.destroying || this.track !== seekTrack)
+        if (isStale())
             return false;
         this.streamInfo = { ...urlData, trackInfo: this.track.info };
         if (urlData.exception) {
             const err = new Error(urlData.exception.message);
             this._onError(err);
             return false;
+        }
+        // A fresh lookup can resolve to HTTP even when the original
+        // stream used a native seek. Use the same range-aware opener as play().
+        const sourceName = urlData.newTrack?.info?.sourceName ?? trackInfo.sourceName;
+        if (position > 0 && sourceName === 'http') {
+            return this._connectAndPlayStream(urlData, position, 'legacy-seek', 'seekPrepare', `Playing HTTP resource for guild ${this.guildId} after seek`, true);
         }
         if (!this.connection) {
             this._initConnection();
@@ -2124,7 +2134,7 @@ export class Player {
             }
             catch { }
         }
-        if (this.destroying || this.track !== seekTrack)
+        if (isStale())
             return false;
         if (!this.connection || !this._isVoiceReady()) {
             this._onError(new Error(`Voice connection timed out for guild ${this.guildId} (missing UDP info).`, { cause: 'VOICE_CONNECTION_TIMEOUT' }));
@@ -2132,7 +2142,7 @@ export class Player {
         }
         const fetched = await this._fetchResource(this.track.info, urlData, position);
         /* INFO: A resource fetched for the old track must be released without replacing the current pipeline. */
-        if (this.destroying || this.track !== seekTrack) {
+        if (isStale()) {
             if (!('exception' in fetched))
                 fetched.stream.destroy();
             return false;
@@ -2160,8 +2170,8 @@ export class Player {
                 fadeTo: (volume, durationMs, curve) => resource.fadeTo?.(volume, durationMs, curve)
             });
         }
-        await this.waitEvent('playerStateChange', (s) => s.status === 'playing');
-        if (this.destroying || this.track !== seekTrack)
+        await this.waitEvent('playerStateChange', (s) => s.status === 'playing', undefined, resource.stream ?? undefined);
+        if (isStale())
             return false;
         this._lyricsBasePosition = position;
         this._lyricsBasePackets = this.connection?.statistics?.packetsExpected ?? 0;
