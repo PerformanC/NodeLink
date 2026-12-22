@@ -445,7 +445,10 @@ class SourceWorkerManager {
             cwd: process.cwd(),
             env: {
                 ...process.env,
-                ...(compileCacheDir ? { NODE_COMPILE_CACHE: compileCacheDir } : {}),
+                /* INFO: The child appends its own runtime version to the cache root. */
+                ...(compileCacheDir
+                    ? { NODE_COMPILE_CACHE: path.dirname(compileCacheDir) }
+                    : {}),
                 WORKER_TYPE: 'source',
                 SOURCE_WORKER_ID: String(id),
                 SOURCE_WORKER_GENERATION: String(generation),
