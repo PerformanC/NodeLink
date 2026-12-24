@@ -15,12 +15,15 @@ export class DuckingController {
     static HOLD_MS = 600;
     static RMS_THRESHOLD = 3500;
     _onSpeakStart = (_userId, ssrc) => {
+        this._hookStream(ssrc);
+    };
+    _hookStream(ssrc) {
         if (this.destroyed || !this.config.enabled || !this.streamControl)
             return;
         if (this.hookedStreams.has(ssrc))
             return;
         const stream = this.connection?.getSpeakStream?.(ssrc);
-        if (!stream)
+        if (!stream || stream.destroyed || stream.readableEnded)
             return;
         this.hookedStreams.add(ssrc);
         let decoder = null;
@@ -73,7 +76,7 @@ export class DuckingController {
         decoder.on('data', onData);
         stream.once('end', onEnd);
         stream.once('close', onEnd);
-    };
+    }
     connection = null;
     guildId;
     constructor(guildId, config) {
@@ -96,6 +99,12 @@ export class DuckingController {
             this._restore(0);
             return;
         }
+        /* INFO: Speakers may already be active when ducking starts mid-track. */
+        if (this.connection?.ssrcs) {
+            for (const ssrc of this.connection.ssrcs.keys()) {
+                this._hookStream(ssrc);
+            }
+        }
         if (this.isDucked && this.streamControl) {
             try {
                 this.streamControl.fadeTo(this.config.targetVolume, this.config.duration, this.config.curve);
@@ -106,8 +115,10 @@ export class DuckingController {
         }
     }
     attach(connection) {
-        if (this.connection)
+        if (this.connection === connection)
             return;
+        if (this.connection)
+            this.detach();
         this.connection = connection;
         this.connection.on('speakStart', this._onSpeakStart);
         logger('debug', 'Ducking', `Attached ducking listeners for guild ${this.guildId}`);

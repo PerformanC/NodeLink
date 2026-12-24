@@ -405,7 +405,8 @@ export class Player {
             logger('warn', 'Player', `Voice library detected stuck stream for guild ${this.guildId}`);
         };
         this.connection.on('stuck', this._connStuckHandler);
-        // Automatically drain incoming voice streams to prevent memory leaks
+        this._syncVoiceReceive();
+        /* INFO: Older voice versions still deliver packets without consumers. */
         this._connSpeakStartHandler = (_userId, ssrc) => {
             if (this.destroying || !this.connection)
                 return;
@@ -422,6 +423,9 @@ export class Player {
         if (this.duckingController && this.connection) {
             this.duckingController.attach(this.connection);
         }
+    }
+    _syncVoiceReceive() {
+        this.connection?.setReceiveEnabled?.(Boolean(this.nodelink.voiceRelay || this.duckingController));
     }
     _detachVoiceConnection(conn) {
         /*
@@ -2480,6 +2484,7 @@ export class Player {
                 this.duckingController = null;
             }
         }
+        this._syncVoiceReceive();
         return true;
     }
     /**

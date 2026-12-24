@@ -33,13 +33,17 @@ export class DuckingController {
   private static readonly RMS_THRESHOLD = 3500
 
   private readonly _onSpeakStart = (_userId: string, ssrc: number): void => {
+    this._hookStream(ssrc)
+  }
+
+  private _hookStream(ssrc: number): void {
     if (this.destroyed || !this.config.enabled || !this.streamControl) return
     if (this.hookedStreams.has(ssrc)) return
 
     const stream = this.connection?.getSpeakStream?.(ssrc) as
       | Readable
       | undefined
-    if (!stream) return
+    if (!stream || stream.destroyed || stream.readableEnded) return
 
     this.hookedStreams.add(ssrc)
 
@@ -129,6 +133,12 @@ export class DuckingController {
       this._restore(0)
       return
     }
+    /* INFO: Speakers may already be active when ducking starts mid-track. */
+    if (this.connection?.ssrcs) {
+      for (const ssrc of this.connection.ssrcs.keys()) {
+        this._hookStream(ssrc)
+      }
+    }
     if (this.isDucked && this.streamControl) {
       try {
         this.streamControl.fadeTo(
@@ -147,7 +157,8 @@ export class DuckingController {
   }
 
   public attach(connection: VoiceConnection): void {
-    if (this.connection) return
+    if (this.connection === connection) return
+    if (this.connection) this.detach()
     this.connection = connection
     this.connection.on('speakStart', this._onSpeakStart)
     logger(

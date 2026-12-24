@@ -604,7 +604,9 @@ export class Player {
     }
     this.connection.on('stuck', this._connStuckHandler)
 
-    // Automatically drain incoming voice streams to prevent memory leaks
+    this._syncVoiceReceive()
+
+    /* INFO: Older voice versions still deliver packets without consumers. */
     this._connSpeakStartHandler = (_userId: string, ssrc: number) => {
       if (this.destroying || !this.connection) return
       const stream = this.connection.getSpeakStream?.(ssrc)
@@ -622,6 +624,12 @@ export class Player {
     if (this.duckingController && this.connection) {
       this.duckingController.attach(this.connection)
     }
+  }
+
+  private _syncVoiceReceive(): void {
+    this.connection?.setReceiveEnabled?.(
+      Boolean(this.nodelink.voiceRelay || this.duckingController)
+    )
   }
 
   private _detachVoiceConnection(conn: ExtendedVoiceConnection): void {
@@ -3657,6 +3665,7 @@ export class Player {
       }
     }
 
+    this._syncVoiceReceive()
     return true
   }
 

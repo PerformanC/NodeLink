@@ -197,6 +197,7 @@ declare module '@performanc/voice' {
       channel_id?: string
     }): void
     connect(callback?: () => void, reconnection?: boolean): void
+    setReceiveEnabled?(enabled: boolean): void
     getSpeakStream?(ssrc: number): Readable | null
 
     // Internal @performanc/voice state
