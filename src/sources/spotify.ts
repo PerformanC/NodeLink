@@ -2320,12 +2320,17 @@ export default class SpotifySource implements SourceInstance {
    * @returns Delegated stream URL result.
    * @public
    */
-  public async getTrackUrl(track: TrackInfo): Promise<TrackUrlResult> {
-    const cacheKey = track.identifier || track.uri
+  public async getTrackUrl(
+    track: TrackInfo,
+    itag?: number,
+    isRecovering?: boolean
+  ): Promise<TrackUrlResult> {
+    const baseKey = track.identifier || track.uri
+    const cacheKey = `${baseKey}:${itag ?? 'auto'}:${isRecovering ? '1' : '0'}`
     const inflight = this.inFlightTrackUrls.get(cacheKey)
     if (inflight) return await inflight
 
-    const trackUrlPromise = this._executeGetTrackUrl(track)
+    const trackUrlPromise = this._executeGetTrackUrl(track, itag, isRecovering)
     this.inFlightTrackUrls.set(cacheKey, trackUrlPromise)
 
     try {
@@ -2339,7 +2344,11 @@ export default class SpotifySource implements SourceInstance {
    * Internal executor for track URL resolution via delegation.
    * @internal
    */
-  private async _executeGetTrackUrl(track: TrackInfo): Promise<TrackUrlResult> {
+  private async _executeGetTrackUrl(
+    track: TrackInfo,
+    itag?: number,
+    isRecovering?: boolean
+  ): Promise<TrackUrlResult> {
     const sm = this.nodelink.sources
     if (!sm) {
       return {
@@ -2424,7 +2433,11 @@ export default class SpotifySource implements SourceInstance {
         attemptedCandidates++
 
         try {
-          const url = await sm.getTrackUrl(best.info as TrackInfo)
+          const url = await sm.getTrackUrl(
+            best.info as TrackInfo,
+            itag,
+            isRecovering
+          )
           if (url.exception) {
             logger(
               'debug',
