@@ -219,6 +219,13 @@ type PlaybackData = TrackUrlAdditionalData & {
   youtubePlayback?: PlaybackReference
   signal?: AbortSignal
   fixedUrl?: boolean
+  renewPlaybackUrl?: (params: {
+    reason: string
+    failedUrl: string
+    itag: number | null
+    failedClient?: string
+    status?: number
+  }) => Promise<TrackUrlData | null>
 }
 
 type PlaybackRow = {
@@ -230,12 +237,26 @@ type PlaybackRow = {
   failedLease?: string
   rejected?: string
   rejectedUntil?: number
+  failedClients?: Record<string, number>
 }
 
 const playbackEvents = channel('nodelink.youtube.playback_url')
 const urlFingerprint = (url: string) => hash('sha256', url, 'hex')
 const PLAYBACK_TTL = 120_000
 const PLAYBACK_LEASE = 60_000
+const FAILING_CLIENT_TTL = 10 * 60_000
+const MAX_FAILING_CLIENT_TRACKS = 256
+const CLIENT_COOLDOWN_WINDOW_MS = 60_000
+const CLIENT_COOLDOWN_THRESHOLD = 3
+const CLIENT_COOLDOWN_MS = 2 * 60_000
+const CLIENT_COOLDOWN_CACHE_KEY = 'client_cooldowns'
+
+type ClientCooldownState = {
+  failures: number
+  windowStart: number
+  cooldownUntil: number
+}
+
 function changePlaybackRow<T>(
   cache: TrackCacheManager,
   key: string,
@@ -246,6 +267,7 @@ function changePlaybackRow<T>(
       row.expiresAt ?? 0,
       row.leaseUntil ?? 0,
       row.rejectedUntil ?? 0,
+      ...Object.values(row.failedClients ?? {}),
       row.failedLease ? Date.now() + 5_000 : 0
     )
   )
@@ -288,17 +310,27 @@ function playbackResult(
   }
 }
 
-class RejectedPlaybackUrl extends Error {}
+class RejectedPlaybackUrl extends Error {
+  readonly status?: number
+
+  constructor(message: string, status?: number) {
+    super(message)
+    this.status = status
+  }
+}
 
 function rejectionFrom(error: unknown): RejectedPlaybackUrl | undefined {
   if (error instanceof RejectedPlaybackUrl) return error
-  if (
-    error instanceof Error &&
-    /^(?:HTTP status (?:404|410)|Invalid MP4 HTTP Range response \((?:404|410)\)|Playlist fetch failed: (?:404|410))$/.test(
-      error.message
-    )
-  )
-    return new RejectedPlaybackUrl('YouTube media URL rejected')
+  if (error instanceof Error) {
+    const match =
+      /^(?:HTTP status (403|404|410)|Invalid MP4 HTTP Range response \((403|404|410)\)|Playlist fetch failed: (403|404|410))$/.exec(
+        error.message
+      )
+    if (match) {
+      const status = Number(match[1] ?? match[2] ?? match[3])
+      return new RejectedPlaybackUrl('YouTube media URL rejected', status)
+    }
+  }
 }
 
 function rejectPlaybackRow(
@@ -1087,8 +1119,11 @@ export default class YouTubeSource implements SourceVariantHandler {
   /** Set of fallback-mirror lookup keys currently in flight, used to prevent infinite recursion loops. */
   private mirrorFallbackInFlight: Set<string>
 
-  /** Map of track identifiers to a set of client names that failed to provide a playable URL. */
-  private failingClientsByTrack: Map<string, Set<string>>
+  /** Bounded O(1) LRU cache mapping track IDs to client expiration timestamps. */
+  private failingClientsByTrack: Map<string, Map<string, number>>
+
+  /** O(1) per-client cooldown state (bounded by the small number of configured clients). */
+  private clientCooldowns: Map<string, ClientCooldownState>
 
   /** YouTube innertube request context sent with every API call (device info, locale, visitor data). */
   private ytContext: YouTubeContext
@@ -1147,6 +1182,7 @@ export default class YouTubeSource implements SourceVariantHandler {
     this.activeStreams = new Map()
     this.mirrorFallbackInFlight = new Set()
     this.failingClientsByTrack = new Map()
+    this.clientCooldowns = new Map()
     this.ytContext = {
       client: {
         screenDensityFloat: 1,
@@ -1272,8 +1308,8 @@ export default class YouTubeSource implements SourceVariantHandler {
 
     if (this.failingClientsInterval) clearInterval(this.failingClientsInterval)
     this.failingClientsInterval = setInterval(
-      () => this.failingClientsByTrack.clear(),
-      1000 * 60 * 60 * 12
+      () => this._pruneExpiredFailingClients(),
+      FAILING_CLIENT_TTL
     )
     this.failingClientsInterval.unref?.()
 
@@ -1350,6 +1386,7 @@ export default class YouTubeSource implements SourceVariantHandler {
     this.vrOAuth?.cleanup()
     this.cipherManager.cleanup()
     this.failingClientsByTrack.clear()
+    this.clientCooldowns.clear()
   }
 
   dispose(): void {
@@ -2479,7 +2516,8 @@ export default class YouTubeSource implements SourceVariantHandler {
             track,
             itag,
             forceRefresh || !!rejected,
-            !!rejected
+            !!rejected,
+            key
           )
         } catch (error) {
           changePlaybackRow(cache, key, (current) => {
@@ -2558,7 +2596,8 @@ export default class YouTubeSource implements SourceVariantHandler {
     decodedTrack: TrackInfo,
     itag?: number | null,
     forceRefresh = false,
-    sameRecording = false
+    sameRecording = false,
+    playbackKey?: string
   ): Promise<TrackUrlData> {
     if (!sameRecording && decodedTrack.uri?.includes('olak=true')) {
       logger(
@@ -2619,12 +2658,23 @@ export default class YouTubeSource implements SourceVariantHandler {
     const playabilityErrors: Array<{ client: string; message: string }> = []
     let hlsFallback: TrackUrlData | undefined
 
-    const failingClients = this.failingClientsByTrack.get(
-      decodedTrack.identifier
+    const failingClients = this._getFailingClients(
+      decodedTrack.identifier,
+      playbackKey
     )
+    const allClientsFailing =
+      clientList.length > 0 &&
+      clientList.every((clientName) => failingClients.has(clientName))
+    if (allClientsFailing) {
+      logger(
+        'debug',
+        'YouTube',
+        `All configured clients were marked failing for track ${decodedTrack.identifier}; retrying full client list.`
+      )
+    }
 
     for (const clientName of clientList) {
-      if (failingClients?.has(clientName)) {
+      if (!allClientsFailing && failingClients.has(clientName)) {
         logger(
           'debug',
           'YouTube',
@@ -2693,12 +2743,10 @@ export default class YouTubeSource implements SourceVariantHandler {
           const isNotFound = urlData.exception.status === 404
 
           if (isNoStream || isNotFound) {
-            if (!this.failingClientsByTrack.has(decodedTrack.identifier)) {
-              this.failingClientsByTrack.set(decodedTrack.identifier, new Set())
-            }
-            this.failingClientsByTrack
-              .get(decodedTrack.identifier)
-              ?.add(clientName)
+            this._markFailingClient(decodedTrack.identifier, clientName, {
+              playbackKey,
+              status: urlData.exception.status
+            })
           }
 
           this.reportProxyStatus(
@@ -3195,6 +3243,148 @@ export default class YouTubeSource implements SourceVariantHandler {
    * @param additionalData - Protocol-specific metadata from {@link TrackUrlAdditionalData}.
    * @returns Promise resolving to a {@link StreamResult} with the readable stream or an exception.
    */
+  private _pruneExpiredFailingClients(): void {
+    const now = Date.now()
+    for (const [trackId, clients] of this.failingClientsByTrack) {
+      for (const [clientName, expiresAt] of clients) {
+        if (expiresAt <= now) clients.delete(clientName)
+      }
+      if (clients.size === 0) this.failingClientsByTrack.delete(trackId)
+    }
+    for (const [clientName, state] of this.clientCooldowns) {
+      if (
+        state.cooldownUntil <= now &&
+        now - state.windowStart > CLIENT_COOLDOWN_WINDOW_MS
+      ) {
+        this.clientCooldowns.delete(clientName)
+      }
+    }
+  }
+
+  private _recordClient403(clientName: string, now: number): void {
+    const current = this.clientCooldowns.get(clientName)
+    let state: ClientCooldownState
+    if (!current || now - current.windowStart > CLIENT_COOLDOWN_WINDOW_MS) {
+      state = { failures: 1, windowStart: now, cooldownUntil: 0 }
+    } else {
+      state = current
+      state.failures++
+    }
+    if (state.failures >= CLIENT_COOLDOWN_THRESHOLD) {
+      state.cooldownUntil = now + CLIENT_COOLDOWN_MS
+      state.failures = 0
+      state.windowStart = now
+      const cache = this.nodelink.trackCacheManager
+      if (cache?.supportsSharedUpdates) {
+        cache.updateShared<Record<string, number>, void>(
+          'youtube',
+          CLIENT_COOLDOWN_CACHE_KEY,
+          {},
+          (row) => {
+            for (const [name, expiresAt] of Object.entries(row)) {
+              if (expiresAt <= now) delete row[name]
+            }
+            row[clientName] = state.cooldownUntil
+          },
+          (row) => Math.max(0, ...Object.values(row))
+        )
+      }
+      logger(
+        'warn',
+        'YouTube',
+        `Client ${clientName} entered ${CLIENT_COOLDOWN_MS / 1000}s cooldown after repeated HTTP 403 responses.`
+      )
+    }
+    this.clientCooldowns.set(clientName, state)
+  }
+
+  private _getCoolingDownClients(now: number): Set<string> {
+    const cooling = new Set<string>()
+    for (const [clientName, state] of this.clientCooldowns) {
+      if (state.cooldownUntil > now) cooling.add(clientName)
+    }
+    const cache = this.nodelink.trackCacheManager
+    if (cache) {
+      const shared = cache.get<Record<string, number>>(
+        'youtube',
+        CLIENT_COOLDOWN_CACHE_KEY,
+        { shared: true }
+      )
+      for (const [clientName, expiresAt] of Object.entries(shared ?? {})) {
+        if (expiresAt > now) cooling.add(clientName)
+      }
+    }
+    return cooling
+  }
+
+  private _markFailingClient(
+    trackId: string,
+    clientName: string,
+    options?: { playbackKey?: string; status?: number }
+  ): void {
+    if (!trackId || !clientName) return
+    const now = Date.now()
+    const expiresAt = now + FAILING_CLIENT_TTL
+
+    let local = this.failingClientsByTrack.get(trackId)
+    if (local) {
+      this.failingClientsByTrack.delete(trackId)
+    } else {
+      local = new Map()
+    }
+    local.set(clientName, expiresAt)
+    this.failingClientsByTrack.set(trackId, local)
+    if (this.failingClientsByTrack.size > MAX_FAILING_CLIENT_TRACKS) {
+      const oldestKey = this.failingClientsByTrack.keys().next().value
+      if (oldestKey !== undefined) {
+        this.failingClientsByTrack.delete(oldestKey)
+      }
+    }
+
+    if (options?.status === 403) {
+      this._recordClient403(clientName, now)
+    }
+
+    const cache = this.nodelink.trackCacheManager
+    if (!options?.playbackKey || !cache?.supportsSharedUpdates) return
+    changePlaybackRow(cache, options.playbackKey, (row) => {
+      const next: Record<string, number> = {}
+      for (const [name, exp] of Object.entries(row.failedClients ?? {})) {
+        if (exp > now) next[name] = exp
+      }
+      next[clientName] = expiresAt
+      row.failedClients = next
+    })
+  }
+
+  private _getFailingClients(
+    trackId: string,
+    playbackKey?: string
+  ): Set<string> {
+    const now = Date.now()
+    const merged = this._getCoolingDownClients(now)
+    const local = this.failingClientsByTrack.get(trackId)
+    if (local) {
+      for (const [name, expiresAt] of local) {
+        if (expiresAt > now) merged.add(name)
+        else local.delete(name)
+      }
+      if (local.size === 0) this.failingClientsByTrack.delete(trackId)
+    }
+    const cache = this.nodelink.trackCacheManager
+    if (playbackKey && cache) {
+      const row = cache.get<PlaybackRow>('youtube', playbackKey, {
+        shared: true
+      })
+      for (const [name, expiresAt] of Object.entries(
+        row?.failedClients ?? {}
+      )) {
+        if (expiresAt > now) merged.add(name)
+      }
+    }
+    return merged
+  }
+
   private async _openCachedPlayback(
     track: TrackInfo,
     url: string,
@@ -3204,13 +3394,54 @@ export default class YouTubeSource implements SourceVariantHandler {
   ): Promise<StreamResult> {
     const { signal } = data
     const cache = this.nodelink.trackCacheManager
+    let activeRef = ref
+    let activeClient = typeof data.client === 'string' ? data.client : undefined
+
+    const renewPlaybackUrl: NonNullable<
+      PlaybackData['renewPlaybackUrl']
+    > = async ({ failedUrl, itag, failedClient, status }) => {
+      const clientToMark = failedClient ?? activeClient
+      if (status === 403 && clientToMark) {
+        this._markFailingClient(track.identifier, clientToMark, {
+          playbackKey: activeRef.key,
+          status
+        })
+      }
+
+      const replacement = !cache?.supportsSharedUpdates
+        ? await this.getTrackUrl(track, itag, true)
+        : await this._getPlaybackUrl(
+            cache,
+            activeRef.key,
+            track,
+            itag ?? activeRef.itag,
+            activeRef.audioTrackId,
+            true,
+            { ref: activeRef, url: failedUrl },
+            signal
+          )
+
+      const next = replacement?.additionalData as PlaybackData | undefined
+      if (next?.youtubePlayback) {
+        activeRef = next.youtubePlayback
+      }
+      if (typeof next?.client === 'string') {
+        activeClient = next.client
+      }
+      return replacement ?? null
+    }
+
     const open = async (link: string, options: PlaybackData) => {
       signal?.throwIfAborted()
+      const used = options.youtubePlayback
+      if (used) activeRef = used
+      if (typeof options.client === 'string') activeClient = options.client
       const result = await awaitPlayback(
         this.loadStream(track, link, protocol, {
           ...options,
           youtubePlayback: undefined,
-          fixedUrl: true
+          fixedUrl: true,
+          renewPlaybackUrl
         }),
         signal,
         (late) => late.stream?.destroy()
@@ -3259,13 +3490,19 @@ export default class YouTubeSource implements SourceVariantHandler {
           signal.addEventListener('abort', abort, { once: true })
           stream.once('close', () => signal.removeEventListener('abort', abort))
         }
-        const used = options.youtubePlayback
         stream.once('error', (error) => {
-          if (!cache || !used || !rejectionFrom(error) || signal?.aborted)
-            return
+          const rejection = rejectionFrom(error)
+          if (!rejection || signal?.aborted) return
+          if (rejection.status === 403 && activeClient) {
+            this._markFailingClient(track.identifier, activeClient, {
+              playbackKey: activeRef.key,
+              status: rejection.status
+            })
+          }
+          if (!cache || !activeRef) return
           try {
-            changePlaybackRow(cache, used.key, (row) =>
-              rejectPlaybackRow(row, used.generation, urlFingerprint(link))
+            changePlaybackRow(cache, activeRef.key, (row) =>
+              rejectPlaybackRow(row, activeRef.generation, urlFingerprint(link))
             )
           } catch {
             playbackEvents.publish({ state: 'refresh_failed' })
@@ -3290,6 +3527,12 @@ export default class YouTubeSource implements SourceVariantHandler {
       } catch (error) {
         signal?.throwIfAborted()
         if (!(error instanceof RejectedPlaybackUrl)) throw error
+        if (error.status === 403 && activeClient) {
+          this._markFailingClient(track.identifier, activeClient, {
+            playbackKey: activeRef.key,
+            status: error.status
+          })
+        }
       }
       if (!cache?.supportsSharedUpdates)
         throw new Error('Shared track cache is unavailable')
@@ -3305,17 +3548,23 @@ export default class YouTubeSource implements SourceVariantHandler {
           signal
         )
         const next = replacement.additionalData as PlaybackData | undefined
+        const requiresSameFormat = (data.startTime ?? 0) > 0
         if (
           !replacement.url ||
           replacement.url === url ||
           !next?.youtubePlayback ||
           replacement.protocol !== protocol ||
-          replacement.format !== ref.format ||
-          replacement.itag !== data.itag
+          (requiresSameFormat &&
+            (replacement.format !== ref.format ||
+              replacement.itag !== data.itag))
         )
-          throw new Error('YouTube URL renewal did not find the same format')
+          throw new Error('YouTube URL renewal did not find a usable URL')
         try {
-          return await open(replacement.url, { ...data, ...next })
+          const opened = await open(replacement.url, { ...data, ...next })
+          if (replacement.format && !opened.type) {
+            opened.type = replacement.format
+          }
+          return opened
         } catch (error) {
           if (error instanceof RejectedPlaybackUrl && !signal?.aborted) {
             const generation = next.youtubePlayback.generation
@@ -3331,7 +3580,14 @@ export default class YouTubeSource implements SourceVariantHandler {
           playbackEvents.publish({ state: 'refresh_failed' })
         throw error
       }
-    } catch {
+    } catch (error) {
+      if (!signal?.aborted) {
+        logger(
+          'debug',
+          'YouTube',
+          `YouTube cached playback failed for "${track.title}": ${error instanceof Error ? error.message : String(error)}`
+        )
+      }
       return {
         exception: {
           message: signal?.aborted
@@ -4526,8 +4782,17 @@ export default class YouTubeSource implements SourceVariantHandler {
 
     let totalContentLength = contentLength
 
-    const refreshUrl = async (reason: string): Promise<string | null> => {
-      if (fixedUrl || isDestroyed || cancelSignal.aborted) return null
+    const refreshUrl = async (
+      reason: string,
+      status?: number
+    ): Promise<string | null> => {
+      const canRenewFixedUrl = !!additionalData?.renewPlaybackUrl
+      if (
+        (fixedUrl && !canRenewFixedUrl) ||
+        isDestroyed ||
+        cancelSignal.aborted
+      )
+        return null
       if (++refreshAttempts > MAX_URL_REFRESH) {
         logger(
           'error',
@@ -4578,27 +4843,55 @@ export default class YouTubeSource implements SourceVariantHandler {
           itagToTry = currentItag
         }
 
-        if (consecutiveClientFailures >= 2 && currentClient) {
-          if (!this.failingClientsByTrack.has(decodedTrack.identifier)) {
-            this.failingClientsByTrack.set(decodedTrack.identifier, new Set())
-          }
-          this.failingClientsByTrack
-            .get(decodedTrack.identifier)
-            ?.add(currentClient)
+        const shouldRotateClient =
+          (status === 403 && totalBytesReceived > 0) ||
+          consecutiveClientFailures >= 2
+        if (shouldRotateClient && currentClient) {
+          this._markFailingClient(decodedTrack.identifier, currentClient, {
+            status
+          })
           logger(
             'warn',
             'YouTube',
-            `Client ${currentClient} failed repeatedly mid-stream for "${decodedTrack.title}". Rotating to next client in playback list...`
+            `Client ${currentClient} failed mid-stream for "${decodedTrack.title}" (${reason}). Rotating to next client in playback list...`
           )
           consecutiveClientFailures = 0
         }
 
-        let newUrlData = await this.getTrackUrl(decodedTrack, itagToTry, true)
-        if ((newUrlData.exception || !newUrlData.url) && itagToTry !== null) {
-          newUrlData = await this.getTrackUrl(decodedTrack, null, true)
+        const requestReplacement = async (
+          requestedItag: number | null
+        ): Promise<TrackUrlData | null> => {
+          if (additionalData?.renewPlaybackUrl) {
+            return await additionalData.renewPlaybackUrl({
+              reason,
+              failedUrl: currentUrl,
+              itag: requestedItag,
+              failedClient: currentClient,
+              status
+            })
+          }
+          return await this.getTrackUrl(decodedTrack, requestedItag, true)
+        }
+
+        let newUrlData: TrackUrlData | null = null
+        try {
+          newUrlData = await requestReplacement(itagToTry)
+        } catch (err) {
+          if (itagToTry === null) throw err
+          logger(
+            'debug',
+            'YouTube',
+            `Renewal for itag ${itagToTry} failed (${(err as Error).message}), retrying with any available format...`
+          )
+        }
+        if (
+          (!newUrlData || newUrlData.exception || !newUrlData.url) &&
+          itagToTry !== null
+        ) {
+          newUrlData = await requestReplacement(null)
         }
         if (isDestroyed || cancelSignal.aborted) return null
-        if (newUrlData.exception || !newUrlData.url) return null
+        if (!newUrlData || newUrlData.exception || !newUrlData.url) return null
 
         const newAd = newUrlData.additionalData as
           | TrackUrlAdditionalData
@@ -4904,11 +5197,16 @@ export default class YouTubeSource implements SourceVariantHandler {
             const responseStream = result.stream as Readable | undefined
             responseStream?.destroy()
 
-            if (fixedUrl) {
+            const canMidStreamRenew =
+              totalBytesReceived > 0 && !!additionalData?.renewPlaybackUrl
+            if (fixedUrl && !canMidStreamRenew) {
               const status = result.statusCode
               cleanup(
-                status === 404 || status === 410
-                  ? new RejectedPlaybackUrl('YouTube media URL rejected')
+                status === 403 || status === 404 || status === 410
+                  ? new RejectedPlaybackUrl(
+                      'YouTube media URL rejected',
+                      status
+                    )
                   : new Error(
                       status
                         ? `HTTP status ${status}`
@@ -4946,7 +5244,11 @@ export default class YouTubeSource implements SourceVariantHandler {
               return
             }
 
-            if (result.statusCode === 403 || result.statusCode === 404) {
+            if (
+              result.statusCode === 403 ||
+              result.statusCode === 404 ||
+              result.statusCode === 410
+            ) {
               consecutiveClientFailures++
               logger(
                 'warn',
@@ -4956,7 +5258,10 @@ export default class YouTubeSource implements SourceVariantHandler {
               if (totalBytesReceived === 0 && currentItag) {
                 failedItags.add(currentItag)
               }
-              const refreshed = await refreshUrl(`HTTP ${result.statusCode}`)
+              const refreshed = await refreshUrl(
+                `HTTP ${result.statusCode}`,
+                result.statusCode
+              )
               if (refreshed) continue
               if (parkedForRecovery) return
               cleanup(
@@ -5198,8 +5503,12 @@ export default class YouTubeSource implements SourceVariantHandler {
               continue
             }
 
-            /* INFO: Cached URLs can resume at the next byte but must not switch media during playback. */
-            if (fixedUrl && consecutiveResets >= 2) {
+            /* INFO: Cached URLs without renewal can resume at the next byte but must not switch media during playback. */
+            if (
+              fixedUrl &&
+              !additionalData?.renewPlaybackUrl &&
+              consecutiveResets >= 2
+            ) {
               cleanup(error)
               return
             }
@@ -5239,23 +5548,28 @@ export default class YouTubeSource implements SourceVariantHandler {
             }
           }
 
-          if (fixedUrl) {
+          if (fixedUrl && !additionalData?.renewPlaybackUrl) {
             cleanup(error)
             return
           }
 
           if (
             error.message?.includes('403') ||
-            error.message?.includes('404')
+            error.message?.includes('404') ||
+            error.message?.includes('410')
           ) {
+            const matchedStatus = /\b(403|404|410)\b/.exec(error.message)
+            const status = matchedStatus ? Number(matchedStatus[1]) : undefined
             consecutiveClientFailures++
             if (totalBytesReceived === 0 && currentItag) {
               failedItags.add(currentItag)
             }
-            const refreshed = await refreshUrl('mid-stream 403/404')
+            const refreshed = await refreshUrl('mid-stream 403/404/410', status)
             if (refreshed) continue
             if (parkedForRecovery) return
-            cleanup(new Error('mid-stream 403/404: max URL refresh reached'))
+            cleanup(
+              new Error('mid-stream 403/404/410: max URL refresh reached')
+            )
             return
           }
 
