@@ -1280,10 +1280,8 @@ nodelink.sources = new SourceManager(nodelink);
 nodelink.routePlanner = new RoutePlannerManager(nodelink);
 nodelink.pluginManager = new PluginManager(nodelink);
 function setEfficiencyMode(enabled) {
+    /* INFO: Unprivileged Linux workers may be unable to restore priority after lowering it. */
     try {
-        os.setPriority(process.pid, enabled
-            ? os.constants.priority.PRIORITY_LOW
-            : os.constants.priority.PRIORITY_HIGH);
         if (enabled) {
             v8.setFlagsFromString('--optimize-for-size');
         }
