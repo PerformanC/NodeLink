@@ -68,34 +68,6 @@ const runtime = globalThis as typeof globalThis & { nodelink?: NodelinkRuntime }
 const hasZstd = Boolean(zlib.createZstdDecompress)
 const DEFAULT_MAX_RESPONSE_BODY_BYTES = 32 * 1024 * 1024
 
-type ProxyAgentConstructor = new (options: {
-  getProxyForUrl: () => string
-}) => http.Agent | https.Agent
-
-let ProxyAgent: ProxyAgentConstructor | null = null
-let proxyAgentInitAttempted = false
-
-const getProxyAgent = async (): Promise<ProxyAgentConstructor | null> => {
-  if (proxyAgentInitAttempted) return ProxyAgent
-
-  proxyAgentInitAttempted = true
-  try {
-    const mod = await import('proxy-agent')
-    const candidate =
-      (mod as { ProxyAgent?: unknown; default?: unknown }).ProxyAgent ||
-      (mod as { default?: { ProxyAgent?: unknown } }).default?.ProxyAgent ||
-      (mod as { default?: unknown }).default
-
-    ProxyAgent =
-      candidate instanceof Function
-        ? (candidate as ProxyAgentConstructor)
-        : null
-  } catch {
-    ProxyAgent = null
-  }
-  return ProxyAgent
-}
-
 const hasExplicitPort = (rawUrl: string): boolean => {
   try {
     const url = new URL(rawUrl)
@@ -1805,14 +1777,37 @@ function resolveRedirect(
       method: nextMethod,
       body: nextBody,
       headers: nextHeaders,
-      disableBodyCompression: nextBody
-        ? options.disableBodyCompression
-        : undefined
+      disableBodyCompression:
+        nextBody != null ? options.disableBodyCompression : undefined
     }
   }
 }
 
 const gzipAsync = util.promisify(zlib.gzip)
+const acceptEncoding = hasZstd ? 'zstd, br, gzip, deflate' : 'br, gzip, deflate'
+
+function prepareRequestPayload(
+  options: HttpRequestOptions,
+  headers: HttpRequestHeaders
+): Buffer | Promise<Buffer> | undefined {
+  /* INFO: HTTP/2 rejects duplicate singleton headers even when their casing differs. */
+  for (const [name, value] of Object.entries(options.headers ?? {})) {
+    headers[name.toLowerCase()] = value
+  }
+
+  const { body, method = 'GET', disableBodyCompression } = options
+  
+  if (body == null || method === 'GET' || method === 'HEAD') return
+  if (body instanceof Uint8Array) return Buffer.from(body)
+
+  headers['content-type'] ??= 'application/json'
+  
+  const payload = typeof body === 'string' ? body : JSON.stringify(body)
+  if (disableBodyCompression) return Buffer.from(payload)
+  
+  headers['content-encoding'] = 'gzip'
+  return gzipAsync(payload)
+}
 
 async function parseResponseBody(
   buffer: Buffer,
@@ -1854,11 +1849,8 @@ async function _internalHttp1Request(
 ): Promise<HttpRequestResult> {
   const {
     method = 'GET',
-    headers: customHeaders = {},
-    body,
     timeout = Math.max(1, options.timeout ?? 30000),
     streamOnly = false,
-    disableBodyCompression = false,
     maxRedirects = DEFAULT_MAX_REDIRECTS,
     maxResponseBodyBytes = DEFAULT_MAX_RESPONSE_BODY_BYTES,
     localAddress,
@@ -1880,41 +1872,13 @@ async function _internalHttp1Request(
   const lib = isHttps ? https : http
   const agent = customAgent || (isHttps ? httpsAgent : httpAgent)
 
-  const acceptEncoding = ['br', 'gzip', 'deflate']
-  if (hasZstd) acceptEncoding.unshift('zstd')
-
-  const reqHeaders: Record<string, string | number | string[]> = {
-    'Accept-Encoding': acceptEncoding.join(', '),
-    'User-Agent':
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
-    ...customHeaders
+  const reqHeaders: HttpRequestHeaders = {
+    'accept-encoding': acceptEncoding,
+    'user-agent':
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36'
   }
-
-  let payloadBuffer: Buffer | null = null
-  if (body != null && !['GET', 'HEAD'].includes(method)) {
-    if (Buffer.isBuffer(body) || body instanceof Uint8Array) {
-      payloadBuffer = Buffer.from(body)
-    } else {
-      const isFormUrlEncoded =
-        reqHeaders['Content-Type'] === 'application/x-www-form-urlencoded'
-      let rawPayload: string
-
-      if (isFormUrlEncoded && typeof body === 'string') {
-        rawPayload = body
-      } else {
-        reqHeaders['Content-Type'] =
-          reqHeaders['Content-Type'] || 'application/json'
-        rawPayload = typeof body === 'string' ? body : JSON.stringify(body)
-      }
-
-      if (disableBodyCompression) {
-        payloadBuffer = Buffer.from(rawPayload)
-      } else {
-        reqHeaders['Content-Encoding'] = 'gzip'
-        payloadBuffer = await gzipAsync(rawPayload)
-      }
-    }
-  }
+  const payloadBuffer = await prepareRequestPayload(options, reqHeaders)
+  signal?.throwIfAborted()
 
   const reqOptions = {
     method,
@@ -2154,7 +2118,8 @@ async function http1makeRequest(
   urlString: string,
   options: HttpRequestOptions = {}
 ): Promise<HttpRequestResult> {
-  const { maxRetries = 3, proxy, signal } = options
+  const { maxRetries = 3, signal } = options
+  const proxy = options.proxy ?? options.network?.proxy
   let attempt = 0
 
   while (true) {
@@ -2171,42 +2136,17 @@ async function http1makeRequest(
         )
       }
 
-      const url = new URL(finalUrl)
-      const isHttps = url.protocol === 'https:'
       let agent = options.agent
 
       if (!agent && proxy?.url && !useReverseProxy) {
-        if (proxy?.url) {
-          const proxyAgent = await getProxyAgent()
-          if (proxyAgent) {
-            const proxyUrl = new URL(proxy.url)
-            if (proxy.username && proxy.password) {
-              proxyUrl.username = proxy.username
-              proxyUrl.password = proxy.password
-            }
-            agent = new proxyAgent({ getProxyForUrl: () => proxyUrl.href })
-            logger(
-              'debug',
-              'Network',
-              `Using proxy for ${url.hostname}: ${proxy.url}`
-            )
-          } else {
-            logger(
-              'warn',
-              'Network',
-              'Proxy configured but proxy-agent not installed.'
-            )
-          }
+        /* INFO: Every caller must await the module before sending traffic through a proxy. */
+        const { ProxyAgent } = await import('proxy-agent')
+        const proxyUrl = new URL(proxy.url)
+        if (proxy.username && proxy.password) {
+          proxyUrl.username = proxy.username
+          proxyUrl.password = proxy.password
         }
-
-        if (!agent) {
-          const useKeepAlive = !options.streamOnly
-          agent = useKeepAlive
-            ? isHttps
-              ? httpsAgent
-              : httpAgent
-            : new (isHttps ? https : http).Agent({ keepAlive: false })
-        }
+        agent = new ProxyAgent({ getProxyForUrl: () => proxyUrl.href })
       }
 
       const newOptions = { ...options, agent }
@@ -2244,7 +2184,7 @@ async function http1makeRequest(
  * Performs an HTTP request with HTTP/2 fallback and logging.
  *
  * Uses HTTP/2 by default, falling back to HTTP/1 when a host fails negotiation.
- * Optional proxy settings force HTTP/1 usage.
+ * Proxies and custom agents use HTTP/1 so requests follow the configured route.
  * @param urlString - URL to request.
  * @param options - Request options.
  * @param nodelink - Optional NodeLink instance override.
@@ -2267,7 +2207,6 @@ async function makeRequest(
     timeout = Math.max(1, options?.timeout ?? 30000),
     streamOnly = false,
     signal,
-    disableBodyCompression = false,
     maxRedirects = DEFAULT_MAX_REDIRECTS,
     maxResponseBodyBytes = DEFAULT_MAX_RESPONSE_BODY_BYTES,
     _redirectsFollowed = 0
@@ -2307,11 +2246,12 @@ async function makeRequest(
     )
   }
 
-  if (options.network?.proxy) {
+  if (options.proxy || options.network?.proxy || options.agent) {
     return http1makeRequest(urlString, options)
   }
 
-  const localAddress = finalNodeLink?.routePlanner?.getIP?.() ?? undefined
+  const localAddress =
+    options.localAddress ?? finalNodeLink?.routePlanner?.getIP?.() ?? undefined
 
   try {
     const url = new URL(urlString)
@@ -2321,6 +2261,15 @@ async function makeRequest(
   } catch {
     return http1makeRequest(urlString, { ...options, localAddress })
   }
+
+  const requestHeaders: HttpRequestHeaders = {
+    'accept-encoding': acceptEncoding,
+    'user-agent': 'Mozilla/5.0 (Node.js Http2Client)',
+    dnt: '1'
+  }
+  
+  const payloadBuffer = await prepareRequestPayload(options, requestHeaders)
+  signal?.throwIfAborted()
 
   return new Promise((resolve, reject) => {
     let session: http2.ClientHttp2Session | undefined
@@ -2413,20 +2362,7 @@ async function makeRequest(
           ':path': currentUrl.pathname + currentUrl.search,
           ':scheme': currentUrl.protocol.slice(0, -1),
           ':authority': currentUrl.host,
-          'accept-encoding': hasZstd
-            ? 'zstd, br, gzip, deflate'
-            : 'br, gzip, deflate',
-          'user-agent': 'Mozilla/5.0 (Node.js Http2Client)',
-          dnt: '1',
-          ...customHeaders
-        }
-
-        if (body && !['GET', 'HEAD'].includes(method)) {
-          h2Headers['Content-Type'] =
-            typeof body === 'object'
-              ? 'application/json'
-              : h2Headers['Content-Type']
-          if (!disableBodyCompression) h2Headers['content-encoding'] = 'gzip'
+          ...requestHeaders
         }
 
         try {
@@ -2665,32 +2601,7 @@ async function makeRequest(
         })
 
         if (signal) addAbortSignal(signal, req)
-        if (body && !['GET', 'HEAD'].includes(method)) {
-          if (Buffer.isBuffer(body) || body instanceof Uint8Array) {
-            req.end(Buffer.from(body))
-          } else {
-            const payload = JSON.stringify(body)
-            if (
-              disableBodyCompression ||
-              h2Headers['content-encoding'] !== 'gzip'
-            ) {
-              req.end(payload)
-            } else {
-              zlib.gzip(payload, (err, data) => {
-                if (err) {
-                  req.close(http2.constants.NGHTTP2_INTERNAL_ERROR)
-                  releaseStream()
-                  return reject(
-                    new Error(`Gzip error for ${urlString}: ${err.message}`)
-                  )
-                }
-                req.end(data)
-              })
-            }
-          }
-        } else {
-          req.end()
-        }
+        req.end(payloadBuffer)
       } catch (e) {
         handleHttp2Failure(e)
       }
