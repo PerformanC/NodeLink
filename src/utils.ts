@@ -602,6 +602,18 @@ function modifyPayload(nodelink: NodelinkRuntime, data: unknown): unknown {
   return modifiedData
 }
 
+/* INFO: Favor lower CPU cost over maximum compression for dynamic API responses. */
+const responseBrotliOptions = {
+  params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 }
+}
+
+function compressBrotliResponse(
+  buffer: Buffer,
+  callback: zlib.CompressCallback
+): void {
+  zlib.brotliCompress(buffer, responseBrotliOptions, callback)
+}
+
 /**
  * Sends a JSON response with optional compression.
  *
@@ -670,7 +682,7 @@ function sendResponse(
     : rawEncoding || ''
 
   const compressions = [
-    { type: 'br', method: zlib.brotliCompress },
+    { type: 'br', method: compressBrotliResponse },
     { type: 'gzip', method: zlib.gzip },
     { type: 'deflate', method: zlib.deflate }
   ]
