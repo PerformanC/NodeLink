@@ -329,7 +329,9 @@ else {
         printSupportGuidelines();
         printStartupBanner(String(getVersion()), clusterEnabled);
         await checkPostUpdateNotice();
-        await checkUpdates(config);
+        if (config.server.autoUpdate?.checkOnBoot !== false) {
+            await checkUpdates(config);
+        }
     }
     await startNodeLink({ config, clusterEnabled });
 }

@@ -1905,12 +1905,13 @@ export default class SpotifySource {
      * @returns Delegated stream URL result.
      * @public
      */
-    async getTrackUrl(track) {
-        const cacheKey = track.identifier || track.uri;
+    async getTrackUrl(track, itag, isRecovering) {
+        const baseKey = track.identifier || track.uri;
+        const cacheKey = `${baseKey}:${itag ?? 'auto'}:${isRecovering ? '1' : '0'}`;
         const inflight = this.inFlightTrackUrls.get(cacheKey);
         if (inflight)
             return await inflight;
-        const trackUrlPromise = this._executeGetTrackUrl(track);
+        const trackUrlPromise = this._executeGetTrackUrl(track, itag, isRecovering);
         this.inFlightTrackUrls.set(cacheKey, trackUrlPromise);
         try {
             return await trackUrlPromise;
@@ -1923,7 +1924,7 @@ export default class SpotifySource {
      * Internal executor for track URL resolution via delegation.
      * @internal
      */
-    async _executeGetTrackUrl(track) {
+    async _executeGetTrackUrl(track, itag, isRecovering) {
         const sm = this.nodelink.sources;
         if (!sm) {
             return {
@@ -2005,7 +2006,7 @@ export default class SpotifySource {
                     candidates.splice(candidateIndex, 1);
                 attemptedCandidates++;
                 try {
-                    const url = await sm.getTrackUrl(best.info);
+                    const url = await sm.getTrackUrl(best.info, itag, isRecovering);
                     if (url.exception) {
                         logger('debug', 'Spotify', `Mirror candidate ${best.info.sourceName}:${best.info.identifier} was not playable: ${url.exception.message}`);
                         continue;

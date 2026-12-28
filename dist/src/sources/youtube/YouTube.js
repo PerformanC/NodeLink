@@ -136,8 +136,14 @@ const playbackEvents = channel('nodelink.youtube.playback_url');
 const urlFingerprint = (url) => hash('sha256', url, 'hex');
 const PLAYBACK_TTL = 120_000;
 const PLAYBACK_LEASE = 60_000;
+const FAILING_CLIENT_TTL = 10 * 60_000;
+const MAX_FAILING_CLIENT_TRACKS = 256;
+const CLIENT_COOLDOWN_WINDOW_MS = 60_000;
+const CLIENT_COOLDOWN_THRESHOLD = 3;
+const CLIENT_COOLDOWN_MS = 2 * 60_000;
+const CLIENT_COOLDOWN_CACHE_KEY = 'client_cooldowns';
 function changePlaybackRow(cache, key, change) {
-    return cache.updateShared('youtube', key, {}, change, (row) => Math.max(row.expiresAt ?? 0, row.leaseUntil ?? 0, row.rejectedUntil ?? 0, row.failedLease ? Date.now() + 5_000 : 0));
+    return cache.updateShared('youtube', key, {}, change, (row) => Math.max(row.expiresAt ?? 0, row.leaseUntil ?? 0, row.rejectedUntil ?? 0, ...Object.values(row.failedClients ?? {}), row.failedLease ? Date.now() + 5_000 : 0));
 }
 function hasPlayback(row) {
     return !!row.value && !!row.generation && (row.expiresAt ?? 0) > Date.now();
@@ -168,13 +174,22 @@ function playbackResult(row, key, itag, audioTrackId) {
     };
 }
 class RejectedPlaybackUrl extends Error {
+    status;
+    constructor(message, status) {
+        super(message);
+        this.status = status;
+    }
 }
 function rejectionFrom(error) {
     if (error instanceof RejectedPlaybackUrl)
         return error;
-    if (error instanceof Error &&
-        /^(?:HTTP status (?:404|410)|Invalid MP4 HTTP Range response \((?:404|410)\)|Playlist fetch failed: (?:404|410))$/.test(error.message))
-        return new RejectedPlaybackUrl('YouTube media URL rejected');
+    if (error instanceof Error) {
+        const match = /^(?:HTTP status (403|404|410)|Invalid MP4 HTTP Range response \((403|404|410)\)|Playlist fetch failed: (403|404|410))$/.exec(error.message);
+        if (match) {
+            const status = Number(match[1] ?? match[2] ?? match[3]);
+            return new RejectedPlaybackUrl('YouTube media URL rejected', status);
+        }
+    }
 }
 function rejectPlaybackRow(row, generation, hash) {
     if (row.generation && row.generation !== generation)
@@ -923,8 +938,10 @@ export default class YouTubeSource {
     activeSabrStreams = new Map();
     /** Set of fallback-mirror lookup keys currently in flight, used to prevent infinite recursion loops. */
     mirrorFallbackInFlight;
-    /** Map of track identifiers to a set of client names that failed to provide a playable URL. */
+    /** Bounded O(1) LRU cache mapping track IDs to client expiration timestamps. */
     failingClientsByTrack;
+    /** O(1) per-client cooldown state (bounded by the small number of configured clients). */
+    clientCooldowns;
     /** YouTube innertube request context sent with every API call (device info, locale, visitor data). */
     ytContext;
     /** Dynamic bandwidth estimate in bits per second (starts at 128kbps/16KB/s). */
@@ -977,6 +994,7 @@ export default class YouTubeSource {
         this.activeStreams = new Map();
         this.mirrorFallbackInFlight = new Set();
         this.failingClientsByTrack = new Map();
+        this.clientCooldowns = new Map();
         this.ytContext = {
             client: {
                 screenDensityFloat: 1,
@@ -1064,7 +1082,7 @@ export default class YouTubeSource {
         this.visitorDataInterval.unref?.();
         if (this.failingClientsInterval)
             clearInterval(this.failingClientsInterval);
-        this.failingClientsInterval = setInterval(() => this.failingClientsByTrack.clear(), 1000 * 60 * 60 * 12);
+        this.failingClientsInterval = setInterval(() => this._pruneExpiredFailingClients(), FAILING_CLIENT_TTL);
         this.failingClientsInterval.unref?.();
         logger('info', 'YouTube', 'YouTube source setup complete.');
         return true;
@@ -1128,6 +1146,7 @@ export default class YouTubeSource {
         this.vrOAuth?.cleanup();
         this.cipherManager.cleanup();
         this.failingClientsByTrack.clear();
+        this.clientCooldowns.clear();
     }
     dispose() {
         this.cleanup();
@@ -1893,7 +1912,7 @@ export default class YouTubeSource {
             const resolve = async () => {
                 let result;
                 try {
-                    result = await this._resolveTrackUrl(track, itag, forceRefresh || !!rejected, !!rejected);
+                    result = await this._resolveTrackUrl(track, itag, forceRefresh || !!rejected, !!rejected, key);
                 }
                 catch (error) {
                     changePlaybackRow(cache, key, (current) => {
@@ -1963,7 +1982,7 @@ export default class YouTubeSource {
             client: data?.client
         };
     }
-    async _resolveTrackUrl(decodedTrack, itag, forceRefresh = false, sameRecording = false) {
+    async _resolveTrackUrl(decodedTrack, itag, forceRefresh = false, sameRecording = false, playbackKey) {
         if (!sameRecording && decodedTrack.uri?.includes('olak=true')) {
             logger('debug', 'YouTube', `Resolving mirrored audio track for official album: ${decodedTrack.identifier}`);
             let searchTitle = decodedTrack.title;
@@ -2008,9 +2027,14 @@ export default class YouTubeSource {
         const clientErrors = [];
         const playabilityErrors = [];
         let hlsFallback;
-        const failingClients = this.failingClientsByTrack.get(decodedTrack.identifier);
+        const failingClients = this._getFailingClients(decodedTrack.identifier, playbackKey);
+        const allClientsFailing = clientList.length > 0 &&
+            clientList.every((clientName) => failingClients.has(clientName));
+        if (allClientsFailing) {
+            logger('debug', 'YouTube', `All configured clients were marked failing for track ${decodedTrack.identifier}; retrying full client list.`);
+        }
         for (const clientName of clientList) {
-            if (failingClients?.has(clientName)) {
+            if (!allClientsFailing && failingClients.has(clientName)) {
                 logger('debug', 'YouTube', `Skipping known failing client ${clientName} for track ${decodedTrack.identifier}`);
                 continue;
             }
@@ -2056,12 +2080,10 @@ export default class YouTubeSource {
                     const isNoStream = urlData.exception.cause === 'UpstreamNoStream';
                     const isNotFound = urlData.exception.status === 404;
                     if (isNoStream || isNotFound) {
-                        if (!this.failingClientsByTrack.has(decodedTrack.identifier)) {
-                            this.failingClientsByTrack.set(decodedTrack.identifier, new Set());
-                        }
-                        this.failingClientsByTrack
-                            .get(decodedTrack.identifier)
-                            ?.add(clientName);
+                        this._markFailingClient(decodedTrack.identifier, clientName, {
+                            playbackKey,
+                            status: urlData.exception.status
+                        });
                     }
                     this.reportProxyStatus(proxyToUse, false, urlData.exception.status || 500, proxyLatency);
                     clientErrors.push({
@@ -2411,15 +2433,166 @@ export default class YouTubeSource {
      * @param additionalData - Protocol-specific metadata from {@link TrackUrlAdditionalData}.
      * @returns Promise resolving to a {@link StreamResult} with the readable stream or an exception.
      */
+    _pruneExpiredFailingClients() {
+        const now = Date.now();
+        for (const [trackId, clients] of this.failingClientsByTrack) {
+            for (const [clientName, expiresAt] of clients) {
+                if (expiresAt <= now)
+                    clients.delete(clientName);
+            }
+            if (clients.size === 0)
+                this.failingClientsByTrack.delete(trackId);
+        }
+        for (const [clientName, state] of this.clientCooldowns) {
+            if (state.cooldownUntil <= now &&
+                now - state.windowStart > CLIENT_COOLDOWN_WINDOW_MS) {
+                this.clientCooldowns.delete(clientName);
+            }
+        }
+    }
+    _recordClient403(clientName, now) {
+        const current = this.clientCooldowns.get(clientName);
+        let state;
+        if (!current || now - current.windowStart > CLIENT_COOLDOWN_WINDOW_MS) {
+            state = { failures: 1, windowStart: now, cooldownUntil: 0 };
+        }
+        else {
+            state = current;
+            state.failures++;
+        }
+        if (state.failures >= CLIENT_COOLDOWN_THRESHOLD) {
+            state.cooldownUntil = now + CLIENT_COOLDOWN_MS;
+            state.failures = 0;
+            state.windowStart = now;
+            const cache = this.nodelink.trackCacheManager;
+            if (cache?.supportsSharedUpdates) {
+                cache.updateShared('youtube', CLIENT_COOLDOWN_CACHE_KEY, {}, (row) => {
+                    for (const [name, expiresAt] of Object.entries(row)) {
+                        if (expiresAt <= now)
+                            delete row[name];
+                    }
+                    row[clientName] = state.cooldownUntil;
+                }, (row) => Math.max(0, ...Object.values(row)));
+            }
+            logger('warn', 'YouTube', `Client ${clientName} entered ${CLIENT_COOLDOWN_MS / 1000}s cooldown after repeated HTTP 403 responses.`);
+        }
+        this.clientCooldowns.set(clientName, state);
+    }
+    _getCoolingDownClients(now) {
+        const cooling = new Set();
+        for (const [clientName, state] of this.clientCooldowns) {
+            if (state.cooldownUntil > now)
+                cooling.add(clientName);
+        }
+        const cache = this.nodelink.trackCacheManager;
+        if (cache) {
+            const shared = cache.get('youtube', CLIENT_COOLDOWN_CACHE_KEY, { shared: true });
+            for (const [clientName, expiresAt] of Object.entries(shared ?? {})) {
+                if (expiresAt > now)
+                    cooling.add(clientName);
+            }
+        }
+        return cooling;
+    }
+    _markFailingClient(trackId, clientName, options) {
+        if (!trackId || !clientName)
+            return;
+        const now = Date.now();
+        const expiresAt = now + FAILING_CLIENT_TTL;
+        let local = this.failingClientsByTrack.get(trackId);
+        if (local) {
+            this.failingClientsByTrack.delete(trackId);
+        }
+        else {
+            local = new Map();
+        }
+        local.set(clientName, expiresAt);
+        this.failingClientsByTrack.set(trackId, local);
+        if (this.failingClientsByTrack.size > MAX_FAILING_CLIENT_TRACKS) {
+            const oldestKey = this.failingClientsByTrack.keys().next().value;
+            if (oldestKey !== undefined) {
+                this.failingClientsByTrack.delete(oldestKey);
+            }
+        }
+        if (options?.status === 403) {
+            this._recordClient403(clientName, now);
+        }
+        const cache = this.nodelink.trackCacheManager;
+        if (!options?.playbackKey || !cache?.supportsSharedUpdates)
+            return;
+        changePlaybackRow(cache, options.playbackKey, (row) => {
+            const next = {};
+            for (const [name, exp] of Object.entries(row.failedClients ?? {})) {
+                if (exp > now)
+                    next[name] = exp;
+            }
+            next[clientName] = expiresAt;
+            row.failedClients = next;
+        });
+    }
+    _getFailingClients(trackId, playbackKey) {
+        const now = Date.now();
+        const merged = this._getCoolingDownClients(now);
+        const local = this.failingClientsByTrack.get(trackId);
+        if (local) {
+            for (const [name, expiresAt] of local) {
+                if (expiresAt > now)
+                    merged.add(name);
+                else
+                    local.delete(name);
+            }
+            if (local.size === 0)
+                this.failingClientsByTrack.delete(trackId);
+        }
+        const cache = this.nodelink.trackCacheManager;
+        if (playbackKey && cache) {
+            const row = cache.get('youtube', playbackKey, {
+                shared: true
+            });
+            for (const [name, expiresAt] of Object.entries(row?.failedClients ?? {})) {
+                if (expiresAt > now)
+                    merged.add(name);
+            }
+        }
+        return merged;
+    }
     async _openCachedPlayback(track, url, protocol, data, ref) {
         const { signal } = data;
         const cache = this.nodelink.trackCacheManager;
+        let activeRef = ref;
+        let activeClient = typeof data.client === 'string' ? data.client : undefined;
+        const renewPlaybackUrl = async ({ failedUrl, itag, failedClient, status }) => {
+            const clientToMark = failedClient ?? activeClient;
+            if (status === 403 && clientToMark) {
+                this._markFailingClient(track.identifier, clientToMark, {
+                    playbackKey: activeRef.key,
+                    status
+                });
+            }
+            const replacement = !cache?.supportsSharedUpdates
+                ? await this.getTrackUrl(track, itag, true)
+                : await this._getPlaybackUrl(cache, activeRef.key, track, itag ?? activeRef.itag, activeRef.audioTrackId, true, { ref: activeRef, url: failedUrl }, signal);
+            const next = replacement?.additionalData;
+            if (next?.youtubePlayback) {
+                activeRef = next.youtubePlayback;
+            }
+            if (typeof next?.client === 'string') {
+                activeClient = next.client;
+            }
+            return replacement ?? null;
+        };
         const open = async (link, options) => {
             signal?.throwIfAborted();
+            const used = options.youtubePlayback;
+            if (used)
+                activeRef = used;
+            if (typeof options.client === 'string')
+                activeClient = options.client;
             const result = await awaitPlayback(this.loadStream(track, link, protocol, {
                 ...options,
                 youtubePlayback: undefined,
-                fixedUrl: true
+                fixedUrl: true,
+                renewPlaybackUrl
             }), signal, (late) => late.stream?.destroy());
             const stream = result.stream;
             if (!stream) {
@@ -2463,12 +2636,20 @@ export default class YouTubeSource {
                     signal.addEventListener('abort', abort, { once: true });
                     stream.once('close', () => signal.removeEventListener('abort', abort));
                 }
-                const used = options.youtubePlayback;
                 stream.once('error', (error) => {
-                    if (!cache || !used || !rejectionFrom(error) || signal?.aborted)
+                    const rejection = rejectionFrom(error);
+                    if (!rejection || signal?.aborted)
+                        return;
+                    if (rejection.status === 403 && activeClient) {
+                        this._markFailingClient(track.identifier, activeClient, {
+                            playbackKey: activeRef.key,
+                            status: rejection.status
+                        });
+                    }
+                    if (!cache || !activeRef)
                         return;
                     try {
-                        changePlaybackRow(cache, used.key, (row) => rejectPlaybackRow(row, used.generation, urlFingerprint(link)));
+                        changePlaybackRow(cache, activeRef.key, (row) => rejectPlaybackRow(row, activeRef.generation, urlFingerprint(link)));
                     }
                     catch {
                         playbackEvents.publish({ state: 'refresh_failed' });
@@ -2495,21 +2676,33 @@ export default class YouTubeSource {
                 signal?.throwIfAborted();
                 if (!(error instanceof RejectedPlaybackUrl))
                     throw error;
+                if (error.status === 403 && activeClient) {
+                    this._markFailingClient(track.identifier, activeClient, {
+                        playbackKey: activeRef.key,
+                        status: error.status
+                    });
+                }
             }
             if (!cache?.supportsSharedUpdates)
                 throw new Error('Shared track cache is unavailable');
             try {
                 const replacement = await this._getPlaybackUrl(cache, ref.key, track, ref.itag, ref.audioTrackId, true, { ref, url }, signal);
                 const next = replacement.additionalData;
+                const requiresSameFormat = (data.startTime ?? 0) > 0;
                 if (!replacement.url ||
                     replacement.url === url ||
                     !next?.youtubePlayback ||
                     replacement.protocol !== protocol ||
-                    replacement.format !== ref.format ||
-                    replacement.itag !== data.itag)
-                    throw new Error('YouTube URL renewal did not find the same format');
+                    (requiresSameFormat &&
+                        (replacement.format !== ref.format ||
+                            replacement.itag !== data.itag)))
+                    throw new Error('YouTube URL renewal did not find a usable URL');
                 try {
-                    return await open(replacement.url, { ...data, ...next });
+                    const opened = await open(replacement.url, { ...data, ...next });
+                    if (replacement.format && !opened.type) {
+                        opened.type = replacement.format;
+                    }
+                    return opened;
                 }
                 catch (error) {
                     if (error instanceof RejectedPlaybackUrl && !signal?.aborted) {
@@ -2526,7 +2719,10 @@ export default class YouTubeSource {
                 throw error;
             }
         }
-        catch {
+        catch (error) {
+            if (!signal?.aborted) {
+                logger('debug', 'YouTube', `YouTube cached playback failed for "${track.title}": ${error instanceof Error ? error.message : String(error)}`);
+            }
             return {
                 exception: {
                     message: signal?.aborted
@@ -3392,8 +3588,11 @@ export default class YouTubeSource {
         stream.once('error', (err) => cleanup(err));
         stream.on('drain', onDrain);
         let totalContentLength = contentLength;
-        const refreshUrl = async (reason) => {
-            if (fixedUrl || isDestroyed || cancelSignal.aborted)
+        const refreshUrl = async (reason, status) => {
+            const canRenewFixedUrl = !!additionalData?.renewPlaybackUrl;
+            if ((fixedUrl && !canRenewFixedUrl) ||
+                isDestroyed ||
+                cancelSignal.aborted)
                 return null;
             if (++refreshAttempts > MAX_URL_REFRESH) {
                 logger('error', 'YouTube', `Max URL refresh (${MAX_URL_REFRESH}) reached for ${decodedTrack.title}`);
@@ -3424,23 +3623,43 @@ export default class YouTubeSource {
                 else if (totalBytesReceived > 0 && currentItag) {
                     itagToTry = currentItag;
                 }
-                if (consecutiveClientFailures >= 2 && currentClient) {
-                    if (!this.failingClientsByTrack.has(decodedTrack.identifier)) {
-                        this.failingClientsByTrack.set(decodedTrack.identifier, new Set());
-                    }
-                    this.failingClientsByTrack
-                        .get(decodedTrack.identifier)
-                        ?.add(currentClient);
-                    logger('warn', 'YouTube', `Client ${currentClient} failed repeatedly mid-stream for "${decodedTrack.title}". Rotating to next client in playback list...`);
+                const shouldRotateClient = (status === 403 && totalBytesReceived > 0) ||
+                    consecutiveClientFailures >= 2;
+                if (shouldRotateClient && currentClient) {
+                    this._markFailingClient(decodedTrack.identifier, currentClient, {
+                        status
+                    });
+                    logger('warn', 'YouTube', `Client ${currentClient} failed mid-stream for "${decodedTrack.title}" (${reason}). Rotating to next client in playback list...`);
                     consecutiveClientFailures = 0;
                 }
-                let newUrlData = await this.getTrackUrl(decodedTrack, itagToTry, true);
-                if ((newUrlData.exception || !newUrlData.url) && itagToTry !== null) {
-                    newUrlData = await this.getTrackUrl(decodedTrack, null, true);
+                const requestReplacement = async (requestedItag) => {
+                    if (additionalData?.renewPlaybackUrl) {
+                        return await additionalData.renewPlaybackUrl({
+                            reason,
+                            failedUrl: currentUrl,
+                            itag: requestedItag,
+                            failedClient: currentClient,
+                            status
+                        });
+                    }
+                    return await this.getTrackUrl(decodedTrack, requestedItag, true);
+                };
+                let newUrlData = null;
+                try {
+                    newUrlData = await requestReplacement(itagToTry);
+                }
+                catch (err) {
+                    if (itagToTry === null)
+                        throw err;
+                    logger('debug', 'YouTube', `Renewal for itag ${itagToTry} failed (${err.message}), retrying with any available format...`);
+                }
+                if ((!newUrlData || newUrlData.exception || !newUrlData.url) &&
+                    itagToTry !== null) {
+                    newUrlData = await requestReplacement(null);
                 }
                 if (isDestroyed || cancelSignal.aborted)
                     return null;
-                if (newUrlData.exception || !newUrlData.url)
+                if (!newUrlData || newUrlData.exception || !newUrlData.url)
                     return null;
                 const newAd = newUrlData.additionalData;
                 const newClient = newAd?.client || undefined;
@@ -3667,10 +3886,11 @@ export default class YouTubeSource {
                         /* INFO: Release rejected responses before retrying or refreshing the URL. */
                         const responseStream = result.stream;
                         responseStream?.destroy();
-                        if (fixedUrl) {
+                        const canMidStreamRenew = totalBytesReceived > 0 && !!additionalData?.renewPlaybackUrl;
+                        if (fixedUrl && !canMidStreamRenew) {
                             const status = result.statusCode;
-                            cleanup(status === 404 || status === 410
-                                ? new RejectedPlaybackUrl('YouTube media URL rejected')
+                            cleanup(status === 403 || status === 404 || status === 410
+                                ? new RejectedPlaybackUrl('YouTube media URL rejected', status)
                                 : new Error(status
                                     ? `HTTP status ${status}`
                                     : 'YouTube HTTP transport failed'));
@@ -3697,13 +3917,15 @@ export default class YouTubeSource {
                             cleanup(new Error('HTTP 416: max URL refresh reached'));
                             return;
                         }
-                        if (result.statusCode === 403 || result.statusCode === 404) {
+                        if (result.statusCode === 403 ||
+                            result.statusCode === 404 ||
+                            result.statusCode === 410) {
                             consecutiveClientFailures++;
                             logger('warn', 'YouTube', `HTTP ${result.statusCode} for "${decodedTrack.title}" (client: ${currentClient || 'unknown'}, failure #${consecutiveClientFailures}) -- refreshing...`);
                             if (totalBytesReceived === 0 && currentItag) {
                                 failedItags.add(currentItag);
                             }
-                            const refreshed = await refreshUrl(`HTTP ${result.statusCode}`);
+                            const refreshed = await refreshUrl(`HTTP ${result.statusCode}`, result.statusCode);
                             if (refreshed)
                                 continue;
                             if (parkedForRecovery)
@@ -3900,8 +4122,10 @@ export default class YouTubeSource {
                             }
                             continue;
                         }
-                        /* INFO: Cached URLs can resume at the next byte but must not switch media during playback. */
-                        if (fixedUrl && consecutiveResets >= 2) {
+                        /* INFO: Cached URLs without renewal can resume at the next byte but must not switch media during playback. */
+                        if (fixedUrl &&
+                            !additionalData?.renewPlaybackUrl &&
+                            consecutiveResets >= 2) {
                             cleanup(error);
                             return;
                         }
@@ -3926,22 +4150,25 @@ export default class YouTubeSource {
                             continue;
                         }
                     }
-                    if (fixedUrl) {
+                    if (fixedUrl && !additionalData?.renewPlaybackUrl) {
                         cleanup(error);
                         return;
                     }
                     if (error.message?.includes('403') ||
-                        error.message?.includes('404')) {
+                        error.message?.includes('404') ||
+                        error.message?.includes('410')) {
+                        const matchedStatus = /\b(403|404|410)\b/.exec(error.message);
+                        const status = matchedStatus ? Number(matchedStatus[1]) : undefined;
                         consecutiveClientFailures++;
                         if (totalBytesReceived === 0 && currentItag) {
                             failedItags.add(currentItag);
                         }
-                        const refreshed = await refreshUrl('mid-stream 403/404');
+                        const refreshed = await refreshUrl('mid-stream 403/404/410', status);
                         if (refreshed)
                             continue;
                         if (parkedForRecovery)
                             return;
-                        cleanup(new Error('mid-stream 403/404: max URL refresh reached'));
+                        cleanup(new Error('mid-stream 403/404/410: max URL refresh reached'));
                         return;
                     }
                     const retryDelay = Math.min(RECOVER_BASE_DELAY_MS * 2 ** Math.max(0, refreshAttempts - 1), MAX_RETRY_DELAY_MS);
