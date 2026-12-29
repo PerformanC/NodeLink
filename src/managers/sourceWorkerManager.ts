@@ -85,6 +85,7 @@ type SourceTaskType =
   | 'sourceHealthProbe'
   | 'profilerCommand'
   | 'getTrackUrl'
+  | 'renewTrackUrl'
   | 'startStreamTransport'
   | 'startLoadStreamTransport'
   | 'cancelStreamTransport'
@@ -1240,8 +1241,8 @@ class SourceWorkerManager {
     options: ExecuteOptions = {}
   ): Promise<T> {
     let bestWorker: SourceClusterWorker | null = null
-    if (task === 'getTrackUrl')
-      return this.resolveTrackUrlOnWorker<T>(payload, options)
+    if (task === 'getTrackUrl' || task === 'renewTrackUrl')
+      return this.resolveTrackUrlOnWorker<T>(task, payload, options)
 
     const streamIdHex =
       payload &&
@@ -1344,6 +1345,7 @@ class SourceWorkerManager {
   }
 
   private async resolveTrackUrlOnWorker<T>(
+    task: 'getTrackUrl' | 'renewTrackUrl',
     payload: unknown,
     options: ExecuteOptions
   ): Promise<T> {
@@ -1352,14 +1354,14 @@ class SourceWorkerManager {
     while (!this.isDestroying) {
       const worker = this.leastLoadedWorker(
         candidates,
-        sourceForTask('getTrackUrl', payload)
+        sourceForTask(task, payload)
       )
       if (!worker) break
       candidates.splice(candidates.indexOf(worker), 1)
       try {
         return (await this._executeOnWorker(
           worker,
-          'getTrackUrl',
+          task,
           payload,
           options
         )) as T

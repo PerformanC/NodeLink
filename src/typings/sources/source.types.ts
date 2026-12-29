@@ -275,6 +275,7 @@ export type TaskType =
   | 'analyzePcm'
   | 'profilerCommand'
   | 'getTrackUrl'
+  | 'renewTrackUrl'
   | 'startLoadStreamTransport'
   | 'startStreamTransport'
   | 'cancelStreamTransport'
@@ -419,6 +420,21 @@ export interface TrackInfo {
   isrc: string | null
   /** Source name (e.g., 'youtube', 'spotify') */
   sourceName: string
+}
+
+/**
+ * Details about a rejected track URL used to trigger source-owned renewal.
+ * @public
+ */
+export interface TrackUrlRejection {
+  /** The rejected playback URL */
+  url: string
+  /** Upstream HTTP status code when known (e.g., 403, 404, 410) */
+  status?: number
+  /** Optional format itag associated with the rejected URL */
+  itag?: number
+  /** Additional metadata returned alongside the rejected URL */
+  additionalData?: Record<string, unknown>
 }
 
 /**
@@ -728,6 +744,11 @@ export interface SourceInstance {
     itag?: number,
     isRecovering?: boolean
   ) => Promise<TrackUrlResult>
+  /** Renew a previously resolved track URL after upstream rejection. */
+  renewTrackUrl?: (
+    trackInfo: TrackInfo | TrackInfoExtended,
+    rejection: TrackUrlRejection
+  ) => Promise<TrackUrlResult>
   /** Fetch an audio stream for a track. */
   loadStream?: (
     track: TrackInfo | TrackInfoExtended,
@@ -834,6 +855,18 @@ export interface SourceManager {
     itag?: number,
     isRecovering?: boolean,
     isUpscaling?: boolean
+  ) => Promise<
+    TrackUrlResult & {
+      protocol?: string
+      format?: string | { itag?: number; [key: string]: unknown }
+      trackInfo?: TrackInfoExtended
+      additionalData?: Record<string, unknown>
+    }
+  >
+  /** Renew a previously resolved track URL after upstream rejection */
+  renewTrackUrl: (
+    track: TrackInfo | TrackInfoExtended,
+    rejection: TrackUrlRejection
   ) => Promise<
     TrackUrlResult & {
       protocol?: string

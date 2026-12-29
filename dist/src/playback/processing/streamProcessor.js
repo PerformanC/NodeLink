@@ -268,14 +268,17 @@ export async function openMp4HttpAudio(url, proxy, seekSeconds = 0, refresh, res
             !signal.aborted &&
             (response.statusCode === 403 ||
                 response.statusCode === 404 ||
+                response.statusCode === 410 ||
                 (response.statusCode ?? 0) >= 500)) {
             ;
             response.stream?.destroy();
-            const replacement = await refresh();
+            const replacement = await refresh(response.statusCode);
             signal.throwIfAborted();
-            url = replacement.url;
-            proxy = replacement.proxy;
-            response = await request();
+            if (replacement?.url) {
+                url = replacement.url;
+                proxy = replacement.proxy;
+                response = await request();
+            }
         }
         const body = response.stream;
         if (signal.aborted) {
@@ -508,23 +511,101 @@ function decodeMp4Stream(input, resamplingQuality, directHttpUrl) {
     });
     return output;
 }
-const _createSeekableProxyRequest = (proxy) => {
-    if (!proxy)
+const RENEWABLE_HTTP_STATUSES = new Set([403, 404, 410]);
+const MAX_SEEKABLE_TOTAL_RENEWALS = 4;
+const _extractSeekHeaders = (streamInfo) => {
+    const raw = streamInfo?.additionalData?.headers;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw))
         return undefined;
-    return async (requestUrl, options) => {
-        const response = await http1makeRequest(typeof requestUrl === 'string' ? requestUrl : requestUrl.toString(), {
-            method: options?.method ?? 'GET',
-            headers: (options?.headers ?? {}),
-            streamOnly: true,
-            proxy
-        });
-        if (!response.stream) {
-            throw new Error('Failed to open proxied seek request stream');
+    const out = {};
+    for (const [key, value] of Object.entries(raw)) {
+        if (typeof value === 'string')
+            out[key] = value;
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+};
+const _createSeekableRequest = (initialUrl, initialProxy, initialHeaders, refreshUrl) => {
+    if (!initialProxy && !initialHeaders && !refreshUrl)
+        return undefined;
+    let currentUrl = initialUrl;
+    let currentProxy = initialProxy;
+    let currentHeaders = initialHeaders ? { ...initialHeaders } : undefined;
+    let totalRenewals = 0;
+    let pendingRenewal = null;
+    const renewFor = async (failedUrl, status) => {
+        if (!refreshUrl)
+            return false;
+        if (currentUrl !== failedUrl)
+            return true;
+        if (pendingRenewal && pendingRenewal.failedUrl === failedUrl) {
+            return pendingRenewal.promise;
         }
-        const stream = response.stream;
-        stream.statusCode = response.statusCode;
-        stream.headers = response.headers;
-        return stream;
+        if (totalRenewals >= MAX_SEEKABLE_TOTAL_RENEWALS)
+            return false;
+        totalRenewals++;
+        let promise;
+        promise = (async () => {
+            try {
+                const replacement = await refreshUrl(status);
+                if (!replacement?.url)
+                    return false;
+                currentUrl = replacement.url;
+                currentProxy = replacement.proxy;
+                currentHeaders = replacement.headers
+                    ? { ...replacement.headers }
+                    : undefined;
+                return true;
+            }
+            catch {
+                return false;
+            }
+            finally {
+                if (pendingRenewal?.promise === promise)
+                    pendingRenewal = null;
+            }
+        })();
+        pendingRenewal = { failedUrl, promise };
+        return promise;
+    };
+    return async (requestUrl, options) => {
+        let attempts = 0;
+        for (;;) {
+            const targetUrl = currentUrl !== initialUrl
+                ? currentUrl
+                : typeof requestUrl === 'string'
+                    ? requestUrl
+                    : requestUrl.toString();
+            const mergedHeaders = currentHeaders
+                ? { ...currentHeaders, ...(options?.headers ?? {}) }
+                : (options?.headers ?? {});
+            const response = await http1makeRequest(targetUrl, {
+                method: options?.method ?? 'GET',
+                headers: mergedHeaders,
+                streamOnly: true,
+                proxy: currentProxy
+            });
+            if (refreshUrl &&
+                attempts === 0 &&
+                RENEWABLE_HTTP_STATUSES.has(response.statusCode ?? 0)) {
+                ;
+                response.stream?.destroy();
+                const renewed = await renewFor(targetUrl, response.statusCode);
+                if (renewed) {
+                    attempts++;
+                    continue;
+                }
+                throw new Error(`HTTP status ${response.statusCode}`);
+            }
+            if (!response.stream) {
+                throw new Error(response.statusCode
+                    ? `HTTP status ${response.statusCode}`
+                    : response.error || 'Failed to open seek request stream');
+            }
+            const stream = response.stream;
+            stream.statusCode = response.statusCode;
+            stream.headers = response.headers;
+            return stream;
+        }
     };
 };
 /**
@@ -2465,9 +2546,10 @@ export const createSeekeableAudioResource = async (guildId, url, seekTime, endTi
         const ext = _extFromUrl(url);
         const containerGuess = hinted || ext;
         const seekProxy = _extractSeekProxy(player.streamInfo);
+        const seekHeaders = _extractSeekHeaders(player.streamInfo);
         logger('debug', 'StreamProcessor', `createSeekeableAudioResource called for ${url} | seekTime: ${seekTime}ms | containerGuess: ${containerGuess}`);
         if (_isMp4Format(containerGuess)) {
-            const audio = await openMp4HttpAudio(url, seekProxy, seekTime / 1000, undefined, nodelink.options.playback.audio?.resamplingQuality || 'fastest');
+            const audio = await openMp4HttpAudio(url, seekProxy, seekTime / 1000, player.refreshUrl, nodelink.options.playback.audio?.resamplingQuality || 'fastest');
             if (audio) {
                 try {
                     return new StreamAudioResource(guildId, audio.stream, audio.type, nodelink, initialFilters, volume, audioMixer, returnPCM, player.loudnessNormalizer ?? enableAGC, enableCrossfade, processingMode);
@@ -2481,7 +2563,7 @@ export const createSeekeableAudioResource = async (guildId, url, seekTime, endTi
                 throw new Error('MP4 seek requires an HTTP Range source');
         }
         const { seekableStream } = await import('@ecliptia/seekable-stream');
-        const { stream, meta } = (await seekableStream(url, seekTime, endTime, {}, _createSeekableProxyRequest(seekProxy)));
+        const { stream, meta } = (await seekableStream(url, seekTime, endTime, {}, _createSeekableRequest(url, seekProxy, seekHeaders, player.refreshUrl)));
         const passthroughStream = new PassThrough({
             highWaterMark: AUDIO_CONFIG.highWaterMark
         });

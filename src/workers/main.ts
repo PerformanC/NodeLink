@@ -202,6 +202,7 @@ const PARALLEL_COMMANDS = new Set([
   'loadChapters',
   'getSources',
   'getTrackUrl',
+  'renewTrackUrl',
   'loadStream',
   'cancelStream',
   'updateYoutubeConfig',
@@ -2451,6 +2452,17 @@ async function processQueue(queueKey: string): Promise<void> {
           itag?: number
         }
         result = await nodelink.sources.getTrackUrl(decodedTrackInfo, itag)
+        break
+      }
+      case 'renewTrackUrl': {
+        const { decodedTrackInfo, rejection } = (payload ?? {}) as {
+          decodedTrackInfo: TrackInfo
+          rejection: import('../typings/sources/source.types.ts').TrackUrlRejection
+        }
+        result = await nodelink.sources.renewTrackUrl(
+          decodedTrackInfo,
+          rejection
+        )
         break
       }
 

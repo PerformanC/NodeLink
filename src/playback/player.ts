@@ -2183,6 +2183,7 @@ export class Player {
         playbackTrack.info.sourceName
       )
       const isVolProtectedSupport = source?.isVolProtectedSupport !== false
+      let activeSeekUrl = seekUrl
       const seekResult = await createSeekeableAudioResource(
         this.guildId,
         seekUrl,
@@ -2190,7 +2191,55 @@ export class Player {
         this.track?.endTime,
         this.nodelink,
         this.filters,
-        this,
+        {
+          streamInfo: this.streamInfo,
+          loudnessNormalizer: this.loudnessNormalizer,
+          refreshUrl: this.nodelink.sources?.renewTrackUrl
+            ? async (status) => {
+                const activeData = (this.streamInfo?.additionalData ??
+                  {}) as Record<string, unknown>
+                const renewed = await this.nodelink.sources.renewTrackUrl?.(
+                  playbackTrack.info,
+                  {
+                    url: activeSeekUrl,
+                    status,
+                    itag:
+                      typeof activeData.itag === 'number'
+                        ? activeData.itag
+                        : undefined,
+                    additionalData: activeData
+                  }
+                )
+                if (
+                  !renewed ||
+                  renewed.exception ||
+                  !renewed.url ||
+                  renewed.protocol === 'hls' ||
+                  renewed.protocol === 'sabr'
+                ) {
+                  return null
+                }
+                activeSeekUrl = renewed.url
+                this.streamInfo = {
+                  ...this.streamInfo,
+                  url: renewed.url,
+                  protocol: renewed.protocol,
+                  format: renewed.format,
+                  additionalData: renewed.additionalData
+                }
+                const nextData = (renewed.additionalData ?? {}) as Record<
+                  string,
+                  unknown
+                >
+                return {
+                  url: renewed.url,
+                  proxy: nextData.proxy as
+                    | import('../typings/utils.types.ts').HttpProxyConfig
+                    | undefined
+                }
+              }
+            : undefined
+        },
         this.volumePercent / 100,
         !isVolProtectedSupport ? null : this.audioMixer,
         false,

@@ -854,8 +854,8 @@ class SourceWorkerManager {
     }
     execute(task, payload, options = {}) {
         let bestWorker = null;
-        if (task === 'getTrackUrl')
-            return this.resolveTrackUrlOnWorker(payload, options);
+        if (task === 'getTrackUrl' || task === 'renewTrackUrl')
+            return this.resolveTrackUrlOnWorker(task, payload, options);
         const streamIdHex = payload &&
             typeof payload === 'object' &&
             'streamIdHex' in payload &&
@@ -919,16 +919,16 @@ class SourceWorkerManager {
         else
             this.workerActiveTransports.delete(workerId);
     }
-    async resolveTrackUrlOnWorker(payload, options) {
+    async resolveTrackUrlOnWorker(task, payload, options) {
         const candidates = [...this.workers];
         let lastError = new Error('No available source workers');
         while (!this.isDestroying) {
-            const worker = this.leastLoadedWorker(candidates, sourceForTask('getTrackUrl', payload));
+            const worker = this.leastLoadedWorker(candidates, sourceForTask(task, payload));
             if (!worker)
                 break;
             candidates.splice(candidates.indexOf(worker), 1);
             try {
-                return (await this._executeOnWorker(worker, 'getTrackUrl', payload, options));
+                return (await this._executeOnWorker(worker, task, payload, options));
             }
             catch (error) {
                 if (!(error instanceof SourceWorkerExitedError))

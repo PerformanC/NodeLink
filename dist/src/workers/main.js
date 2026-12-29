@@ -1,14 +1,5 @@
-var __rewriteRelativeImportExtension = (this && this.__rewriteRelativeImportExtension) || function (path, preserveJsx, extraExtensions, ignoreCase) {
+var __rewriteRelativeImportExtension = (this && this.__rewriteRelativeImportExtension) || function (path, preserveJsx) {
     if (typeof path === "string" && /^\.\.?\//.test(path)) {
-        if (extraExtensions) {
-            for (var extension in extraExtensions) {
-                var suffix = path.slice(-extension.length);
-                if (suffix === extension || ignoreCase && suffix.toLowerCase() === extension.toLowerCase()) {
-                    var output = extraExtensions[extension];
-                    return output === extension ? path : path.slice(0, -extension.length) + output;
-                }
-            }
-        }
         return path.replace(/\.(tsx)$|((?:\.d)?)((?:\.[^./]+?)?)\.([cm]?)ts$/i, function (m, tsx, d, ext, cm) {
             return tsx ? preserveJsx ? ".jsx" : ".js" : d && (!ext || !cm) ? m : (d + ext + "." + cm.toLowerCase() + "js");
         });
@@ -124,6 +115,7 @@ const PARALLEL_COMMANDS = new Set([
     'loadChapters',
     'getSources',
     'getTrackUrl',
+    'renewTrackUrl',
     'loadStream',
     'cancelStream',
     'updateYoutubeConfig',
@@ -1807,6 +1799,11 @@ async function processQueue(queueKey) {
             case 'getTrackUrl': {
                 const { decodedTrackInfo, itag } = (payload ?? {});
                 result = await nodelink.sources.getTrackUrl(decodedTrackInfo, itag);
+                break;
+            }
+            case 'renewTrackUrl': {
+                const { decodedTrackInfo, rejection } = (payload ?? {});
+                result = await nodelink.sources.renewTrackUrl(decodedTrackInfo, rejection);
                 break;
             }
             case 'loadStream': {

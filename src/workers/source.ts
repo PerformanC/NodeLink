@@ -518,6 +518,7 @@ const measuredTasks = new Set<string>([
   'getSources',
   'profilerCommand',
   'getTrackUrl',
+  'renewTrackUrl',
   'startLoadStreamTransport',
   'startStreamTransport'
 ])
@@ -1193,6 +1194,7 @@ const openLoadStream = async (
     const { createSeekeableAudioResource } = await import(
       '../playback/processing/streamProcessor.ts'
     )
+    let activeUrlResult = urlResult
     const resource = await createSeekeableAudioResource(
       id,
       urlResult.url,
@@ -1203,7 +1205,63 @@ const openLoadStream = async (
       {
         streamInfo: urlResult,
         loudnessNormalizer:
-          runtime.options.playback?.audio?.loudnessNormalizer ?? false
+          runtime.options.playback?.audio?.loudnessNormalizer ?? false,
+        refreshUrl: async (status) => {
+          if (!activeUrlResult.url || !runtime.sources?.renewTrackUrl) {
+            return null
+          }
+          const activeData = (activeUrlResult.additionalData ?? {}) as Record<
+            string,
+            unknown
+          >
+          const renewed = await runtime.sources.renewTrackUrl(trackInfo, {
+            url: activeUrlResult.url,
+            status,
+            itag:
+              payload.itag ??
+              (activeUrlResult as TrackUrlResult & { itag?: number }).itag,
+            additionalData: activeData
+          })
+          if (
+            !renewed ||
+            renewed.exception ||
+            !renewed.url ||
+            renewed.protocol === 'hls' ||
+            renewed.protocol === 'sabr'
+          ) {
+            return null
+          }
+          const nextSource =
+            renewed.newTrack?.info?.sourceName ?? trackInfo.sourceName
+          if (nextSource === 'local' || nextSource === 'deezer') return null
+          activeUrlResult = renewed
+          const nextData = (renewed.additionalData ?? {}) as Record<
+            string,
+            unknown
+          >
+          const rawHeaders = nextData.headers
+          let headers: Record<string, string> | undefined
+          if (
+            rawHeaders &&
+            typeof rawHeaders === 'object' &&
+            !Array.isArray(rawHeaders)
+          ) {
+            const out: Record<string, string> = {}
+            for (const [k, v] of Object.entries(
+              rawHeaders as Record<string, unknown>
+            )) {
+              if (typeof v === 'string') out[k] = v
+            }
+            if (Object.keys(out).length > 0) headers = out
+          }
+          return {
+            url: renewed.url,
+            proxy: nextData.proxy as
+              | import('../typings/utils.types.ts').HttpProxyConfig
+              | undefined,
+            headers
+          }
+        }
       },
       (payload.volume ?? 100) / 100,
       null,
@@ -1448,6 +1506,53 @@ async function executeTask(
         }
         break
       }
+      case 'renewTrackUrl': {
+        const { track, rejection, includeStreamCapabilities } = payload as {
+          track: TrackInfo
+          rejection: import('../typings/sources/source.types.ts').TrackUrlRejection
+          includeStreamCapabilities?: boolean
+        }
+        const start = performance.now()
+        utils.logger(
+          'debug',
+          'SourceWorker',
+          `[Source ${process.pid}] Renewing track URL for '${track.sourceName}' (status=${rejection.status ?? 'unknown'})`
+        )
+        result = await runtime.sources?.renewTrackUrl(track, rejection)
+        const duration = (performance.now() - start).toFixed(1)
+        const isError =
+          result &&
+          typeof result === 'object' &&
+          'loadType' in result &&
+          (result as { loadType: string }).loadType === 'error'
+        const urlRes = !isError
+          ? (result as TrackUrlResult | undefined)
+          : undefined
+
+        if (includeStreamCapabilities && urlRes) {
+          result = {
+            ...urlRes,
+            streamCapabilities: runtime.sources.getSourceCapabilities(
+              track.sourceName
+            )
+          }
+        }
+        if (isError) {
+          const errResult = result as { exception?: { message?: string } }
+          utils.logger(
+            'warn',
+            'SourceWorker',
+            `[Source ${process.pid}] Failed to renew track URL for '${track.sourceName}' in ${duration}ms: ${errResult.exception?.message || 'unknown error'}`
+          )
+        } else if (urlRes?.url) {
+          utils.logger(
+            'debug',
+            'SourceWorker',
+            `[Source ${process.pid}] Renewed track URL for '${track.sourceName}' in ${duration}ms (protocol: ${urlRes.protocol || 'http'})`
+          )
+        }
+        break
+      }
       case 'startLoadStreamTransport':
       case 'startStreamTransport': {
         const {
@@ -1584,6 +1689,7 @@ async function executeTask(
     if (signal.aborted) return
     if (
       task === 'getTrackUrl' ||
+      task === 'renewTrackUrl' ||
       task === 'startLoadStreamTransport' ||
       task === 'startStreamTransport'
     ) {

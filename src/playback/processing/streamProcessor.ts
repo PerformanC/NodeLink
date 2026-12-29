@@ -340,7 +340,9 @@ export async function openMp4HttpAudio(
   url: string,
   proxy?: HttpProxyConfig,
   seekSeconds = 0,
-  refresh?: () => Promise<{ url: string; proxy?: HttpProxyConfig }>,
+  refresh?: (
+    status?: number
+  ) => Promise<{ url: string; proxy?: HttpProxyConfig } | null>,
   resamplingQuality = 'fastest',
   abortSignal?: AbortSignal,
   useIndexedRanges = Boolean(abortSignal)
@@ -387,14 +389,17 @@ export async function openMp4HttpAudio(
       !signal.aborted &&
       (response.statusCode === 403 ||
         response.statusCode === 404 ||
+        response.statusCode === 410 ||
         (response.statusCode ?? 0) >= 500)
     ) {
       ;(response.stream as Readable | undefined)?.destroy()
-      const replacement = await refresh()
+      const replacement = await refresh(response.statusCode)
       signal.throwIfAborted()
-      url = replacement.url
-      proxy = replacement.proxy
-      response = await request()
+      if (replacement?.url) {
+        url = replacement.url
+        proxy = replacement.proxy
+        response = await request()
+      }
     }
     const body = response.stream as Readable | undefined
     if (signal.aborted) {
@@ -672,13 +677,41 @@ function decodeMp4Stream(
   return output
 }
 
+export interface SeekableUrlRefreshResult {
+  url: string
+  proxy?: HttpProxyConfig
+  headers?: Record<string, string>
+}
+
+export type SeekableUrlRefresher = (
+  status?: number
+) => Promise<SeekableUrlRefreshResult | null>
+
+const RENEWABLE_HTTP_STATUSES = new Set([403, 404, 410])
+const MAX_SEEKABLE_TOTAL_RENEWALS = 4
+
 type SeekableResponseLike = Readable & {
   statusCode?: number
   headers?: HttpResponseHeaders
 }
 
-const _createSeekableProxyRequest = (
-  proxy?: HttpProxyConfig
+const _extractSeekHeaders = (
+  streamInfo?: StreamInfo
+): Record<string, string> | undefined => {
+  const raw = streamInfo?.additionalData?.headers
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out: Record<string, string> = {}
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof value === 'string') out[key] = value
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+const _createSeekableRequest = (
+  initialUrl: string,
+  initialProxy?: HttpProxyConfig,
+  initialHeaders?: Record<string, string>,
+  refreshUrl?: SeekableUrlRefresher
 ):
   | ((
       requestUrl: string | URL,
@@ -688,7 +721,48 @@ const _createSeekableProxyRequest = (
       }
     ) => Promise<SeekableResponseLike>)
   | undefined => {
-  if (!proxy) return undefined
+  if (!initialProxy && !initialHeaders && !refreshUrl) return undefined
+
+  let currentUrl = initialUrl
+  let currentProxy = initialProxy
+  let currentHeaders = initialHeaders ? { ...initialHeaders } : undefined
+  let totalRenewals = 0
+  let pendingRenewal: {
+    failedUrl: string
+    promise: Promise<boolean>
+  } | null = null
+
+  const renewFor = async (
+    failedUrl: string,
+    status?: number
+  ): Promise<boolean> => {
+    if (!refreshUrl) return false
+    if (currentUrl !== failedUrl) return true
+    if (pendingRenewal && pendingRenewal.failedUrl === failedUrl) {
+      return pendingRenewal.promise
+    }
+    if (totalRenewals >= MAX_SEEKABLE_TOTAL_RENEWALS) return false
+    totalRenewals++
+    let promise!: Promise<boolean>
+    promise = (async () => {
+      try {
+        const replacement = await refreshUrl(status)
+        if (!replacement?.url) return false
+        currentUrl = replacement.url
+        currentProxy = replacement.proxy
+        currentHeaders = replacement.headers
+          ? { ...replacement.headers }
+          : undefined
+        return true
+      } catch {
+        return false
+      } finally {
+        if (pendingRenewal?.promise === promise) pendingRenewal = null
+      }
+    })()
+    pendingRenewal = { failedUrl, promise }
+    return promise
+  }
 
   return async (
     requestUrl: string | URL,
@@ -697,24 +771,52 @@ const _createSeekableProxyRequest = (
       headers?: Record<string, string>
     }
   ): Promise<SeekableResponseLike> => {
-    const response = await http1makeRequest(
-      typeof requestUrl === 'string' ? requestUrl : requestUrl.toString(),
-      {
+    let attempts = 0
+    for (;;) {
+      const targetUrl =
+        currentUrl !== initialUrl
+          ? currentUrl
+          : typeof requestUrl === 'string'
+            ? requestUrl
+            : requestUrl.toString()
+      const mergedHeaders = currentHeaders
+        ? { ...currentHeaders, ...(options?.headers ?? {}) }
+        : (options?.headers ?? {})
+
+      const response = await http1makeRequest(targetUrl, {
         method: options?.method ?? 'GET',
-        headers: (options?.headers ?? {}) as HttpRequestHeaders,
+        headers: mergedHeaders as HttpRequestHeaders,
         streamOnly: true,
-        proxy
+        proxy: currentProxy
+      })
+
+      if (
+        refreshUrl &&
+        attempts === 0 &&
+        RENEWABLE_HTTP_STATUSES.has(response.statusCode ?? 0)
+      ) {
+        ;(response.stream as Readable | undefined)?.destroy()
+        const renewed = await renewFor(targetUrl, response.statusCode)
+        if (renewed) {
+          attempts++
+          continue
+        }
+        throw new Error(`HTTP status ${response.statusCode}`)
       }
-    )
 
-    if (!response.stream) {
-      throw new Error('Failed to open proxied seek request stream')
+      if (!response.stream) {
+        throw new Error(
+          response.statusCode
+            ? `HTTP status ${response.statusCode}`
+            : response.error || 'Failed to open seek request stream'
+        )
+      }
+
+      const stream = response.stream as SeekableResponseLike
+      stream.statusCode = response.statusCode
+      stream.headers = response.headers
+      return stream
     }
-
-    const stream = response.stream as SeekableResponseLike
-    stream.statusCode = response.statusCode
-    stream.headers = response.headers
-    return stream
   }
 }
 
@@ -3271,7 +3373,11 @@ export const createSeekeableAudioResource = async (
   endTime: number | undefined,
   nodelink: NodeLink,
   initialFilters: FiltersState,
-  player: { streamInfo: StreamInfo; loudnessNormalizer?: boolean },
+  player: {
+    streamInfo: StreamInfo
+    loudnessNormalizer?: boolean
+    refreshUrl?: SeekableUrlRefresher
+  },
   volume: number = 1.0,
   audioMixer: AudioMixer | null = null,
   returnPCM: boolean = false,
@@ -3288,6 +3394,7 @@ export const createSeekeableAudioResource = async (
     const ext = _extFromUrl(url)
     const containerGuess = hinted || ext
     const seekProxy = _extractSeekProxy(player.streamInfo)
+    const seekHeaders = _extractSeekHeaders(player.streamInfo)
 
     logger(
       'debug',
@@ -3300,7 +3407,7 @@ export const createSeekeableAudioResource = async (
         url,
         seekProxy,
         seekTime / 1000,
-        undefined,
+        player.refreshUrl,
         nodelink.options.playback.audio?.resamplingQuality || 'fastest'
       )
       if (audio) {
@@ -3333,7 +3440,7 @@ export const createSeekeableAudioResource = async (
       seekTime,
       endTime,
       {},
-      _createSeekableProxyRequest(seekProxy)
+      _createSeekableRequest(url, seekProxy, seekHeaders, player.refreshUrl)
     )) as { stream: Readable; meta: SeekableStreamMeta }
 
     const passthroughStream = new PassThrough({

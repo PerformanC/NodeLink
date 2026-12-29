@@ -249,6 +249,43 @@ async function getTrackUrlResult(nodelink, decodedTrack, itag) {
     }
     return await nodelink.sources.getTrackUrl(decodedTrack.info, itag);
 }
+/**
+ * Renews a track URL after an upstream rejection via the owning source.
+ */
+async function renewTrackUrlResult(nodelink, decodedTrack, rejection) {
+    if (nodelink.sourceWorkerManager?.hasAvailableWorkers) {
+        return nodelink.sourceWorkerManager.execute('renewTrackUrl', {
+            track: decodedTrack.info,
+            rejection,
+            includeStreamCapabilities: true
+        });
+    }
+    if (nodelink.workerManager) {
+        const worker = nodelink.workerManager.getBestWorker();
+        return await nodelink.workerManager.execute(worker, 'renewTrackUrl', {
+            decodedTrackInfo: decodedTrack.info,
+            rejection
+        });
+    }
+    if (!nodelink.sources)
+        return null;
+    if (nodelink.sources.renewTrackUrl) {
+        return await nodelink.sources.renewTrackUrl(decodedTrack.info, rejection);
+    }
+    return await nodelink.sources.getTrackUrl(decodedTrack.info, rejection.itag);
+}
+function extractStringHeaders(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+        return undefined;
+    const out = {};
+    for (const [key, value] of Object.entries(raw)) {
+        if (typeof value === 'string')
+            out[key] = value;
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+}
+const RENEWABLE_UPSTREAM_STATUSES = new Set([403, 404, 410]);
+const MAX_PASSTHROUGH_RENEWALS = 2;
 const EXPOSED_STREAM_HEADERS = 'Content-Range, Accept-Ranges, Content-Length, X-NodeLink-Passthrough, X-NodeLink-Source, X-NodeLink-Format, X-NodeLink-Protocol, X-NodeLink-Seekable';
 /**
  * Resolves the best HTTP Content-Type for a passthrough stream.
@@ -501,56 +538,71 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
                 streamResponse.end(req.method === 'HEAD' ? undefined : jsonBody);
                 return;
             }
-            const extendedResult = urlResult;
-            const additionalData = (urlResult.additionalData ?? {});
-            const effectiveSource = urlResult.newTrack?.info?.sourceName ?? decodedTrack.info.sourceName;
-            const protocol = urlResult.protocol ?? 'http';
-            const formatStr = typeof urlResult.format === 'string' ? urlResult.format : 'unknown';
-            const matchedFormatEntry = extendedResult.itag !== undefined
-                ? (extendedResult.formats ??
-                    (Array.isArray(additionalData.formats)
-                        ? additionalData.formats
-                        : [])).find((entry) => entry.itag === extendedResult.itag)
-                : undefined;
-            const resolvedMimeType = extendedResult.mimeType ?? matchedFormatEntry?.mimeType;
-            const isHls = protocol === 'hls';
-            const isSabr = protocol === 'sabr';
-            const isLocal = effectiveSource === 'local';
-            const isDeezer = effectiveSource === 'deezer';
-            const seekPositionMs = isLiveStream ? 0 : input.position;
-            const passthroughMetaHeaders = {
-                'Access-Control-Allow-Origin': '*',
-                'Access-Control-Expose-Headers': EXPOSED_STREAM_HEADERS,
-                'X-NodeLink-Passthrough': 'true',
-                'X-NodeLink-Source': effectiveSource,
-                'X-NodeLink-Format': formatStr,
-                'X-NodeLink-Protocol': protocol,
-                'X-NodeLink-Seekable': String(!isLiveStream)
+            const resolvePassthroughMeta = (candidate) => {
+                const extendedResult = candidate;
+                const additionalData = (candidate.additionalData ?? {});
+                const effectiveSource = candidate.newTrack?.info?.sourceName ?? decodedTrack.info.sourceName;
+                const protocol = candidate.protocol ?? 'http';
+                const formatStr = typeof candidate.format === 'string' ? candidate.format : 'unknown';
+                const matchedFormatEntry = extendedResult.itag !== undefined
+                    ? (extendedResult.formats ??
+                        (Array.isArray(additionalData.formats)
+                            ? additionalData.formats
+                            : [])).find((entry) => entry.itag === extendedResult.itag)
+                    : undefined;
+                const resolvedMimeType = extendedResult.mimeType ?? matchedFormatEntry?.mimeType;
+                const isHls = protocol === 'hls';
+                const isSabr = protocol === 'sabr';
+                const isLocal = effectiveSource === 'local';
+                const isDeezer = effectiveSource === 'deezer';
+                const passthroughMetaHeaders = {
+                    'Access-Control-Allow-Origin': '*',
+                    'Access-Control-Expose-Headers': EXPOSED_STREAM_HEADERS,
+                    'X-NodeLink-Passthrough': 'true',
+                    'X-NodeLink-Source': effectiveSource,
+                    'X-NodeLink-Format': formatStr,
+                    'X-NodeLink-Protocol': protocol,
+                    'X-NodeLink-Seekable': String(!isLiveStream)
+                };
+                return {
+                    extendedResult,
+                    additionalData,
+                    effectiveSource,
+                    protocol,
+                    formatStr,
+                    matchedFormatEntry,
+                    resolvedMimeType,
+                    isHls,
+                    isSabr,
+                    isLocal,
+                    isDeezer,
+                    passthroughMetaHeaders
+                };
             };
+            const seekPositionMs = isLiveStream ? 0 : input.position;
+            let activeUrlResult = urlResult;
+            let meta = resolvePassthroughMeta(activeUrlResult);
             // Direct HTTP(S) passthrough: proxy raw bytes directly from origin with
             // native HTTP Range/Content-Length support and zero PCM decoding.
-            if (urlResult.url && !isHls && !isSabr && !isLocal && !isDeezer) {
-                const upstreamHeaders = {};
-                const sourceHeaders = additionalData.headers;
-                if (sourceHeaders &&
-                    typeof sourceHeaders === 'object' &&
-                    !Array.isArray(sourceHeaders)) {
-                    for (const [key, value] of Object.entries(sourceHeaders)) {
-                        if (typeof value === 'string') {
-                            upstreamHeaders[key] = value;
-                        }
-                    }
-                }
+            const isHead = req.method === 'HEAD';
+            let renewalsUsed = 0;
+            while (activeUrlResult.url &&
+                !meta.isHls &&
+                !meta.isSabr &&
+                !meta.isLocal &&
+                !meta.isDeezer) {
+                const upstreamHeaders = {
+                    ...(extractStringHeaders(meta.additionalData.headers) ?? {})
+                };
                 const clientRange = typeof req.headers.range === 'string' ? req.headers.range.trim() : '';
                 if (clientRange && !isLiveStream) {
                     upstreamHeaders.Range = clientRange;
                 }
-                const isHead = req.method === 'HEAD';
-                const upstreamResponse = await makeRequest(urlResult.url, {
+                const upstreamResponse = await makeRequest(activeUrlResult.url, {
                     method: isHead ? 'HEAD' : 'GET',
                     streamOnly: !isHead,
                     headers: upstreamHeaders,
-                    proxy: additionalData.proxy
+                    proxy: meta.additionalData.proxy
                 });
                 if (clientClosed) {
                     if (upstreamResponse.stream) {
@@ -573,10 +625,35 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
                         ...(contentRange ? { 'Content-Range': contentRange } : {}),
                         'Accept-Ranges': 'bytes',
                         'Content-Type': 'text/plain',
-                        ...passthroughMetaHeaders
+                        ...meta.passthroughMetaHeaders
                     });
                     streamResponse.end('Requested range not satisfiable');
                     return;
+                }
+                if (RENEWABLE_UPSTREAM_STATUSES.has(upstreamStatus) &&
+                    renewalsUsed < MAX_PASSTHROUGH_RENEWALS) {
+                    if (upstreamResponse.stream) {
+                        destroyStream(upstreamResponse.stream);
+                    }
+                    renewalsUsed++;
+                    try {
+                        const renewed = await renewTrackUrlResult(runtime, decodedTrack, {
+                            url: activeUrlResult.url,
+                            status: upstreamStatus,
+                            itag: input.itag ?? meta.extendedResult.itag,
+                            additionalData: meta.additionalData
+                        });
+                        if (clientClosed)
+                            return;
+                        if (renewed && !renewed.exception && renewed.url) {
+                            activeUrlResult = renewed;
+                            meta = resolvePassthroughMeta(activeUrlResult);
+                            continue;
+                        }
+                    }
+                    catch (renewError) {
+                        logger('warn', 'LoadStream', `Passthrough URL renewal failed for ${decodedTrack.info.title}: ${renewError instanceof Error ? renewError.message : String(renewError)}`);
+                    }
                 }
                 if (upstreamResponse.error ||
                     (upstreamStatus !== 200 && upstreamStatus !== 206) ||
@@ -588,11 +665,11 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
                         `Upstream responded with status ${upstreamStatus}.`, parsedUrl.pathname);
                     return;
                 }
-                const contentType = resolvePassthroughContentType(formatStr, resolvedMimeType, getHeader('content-type'));
+                const contentType = resolvePassthroughContentType(meta.formatStr, meta.resolvedMimeType, getHeader('content-type'));
                 const contentLength = getHeader('content-length') ??
                     (upstreamStatus === 200
-                        ? (parseOptionalPositiveInt(additionalData.contentLength ??
-                            matchedFormatEntry?.contentLength)?.toString() ?? undefined)
+                        ? (parseOptionalPositiveInt(meta.additionalData.contentLength ??
+                            meta.matchedFormatEntry?.contentLength)?.toString() ?? undefined)
                         : undefined);
                 const contentRange = getHeader('content-range');
                 const acceptRanges = isLiveStream
@@ -603,7 +680,7 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
                     'Accept-Ranges': acceptRanges,
                     ...(contentLength ? { 'Content-Length': contentLength } : {}),
                     ...(contentRange ? { 'Content-Range': contentRange } : {}),
-                    ...passthroughMetaHeaders
+                    ...meta.passthroughMetaHeaders
                 };
                 if (isHead) {
                     streamResponse.writeHead(upstreamStatus, responseHeaders);
@@ -620,6 +697,7 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
                 });
                 return;
             }
+            const { additionalData, formatStr, resolvedMimeType, passthroughMetaHeaders } = meta;
             // Source-managed passthrough (Deezer decrypted FLAC/MP3, HLS VOD with
             // position seek, SABR, local files, etc.) without PCM decoding.
             const fallbackContentLength = seekPositionMs === 0 && !isLiveStream
@@ -647,7 +725,7 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
                     },
                     position: seekPositionMs,
                     passthrough: true,
-                    resolvedTrackUrl: urlResult
+                    resolvedTrackUrl: activeUrlResult
                 };
                 fetchedStream = await runtime.sourceWorkerManager.openLoadStream(payload, requestLifetime.signal);
                 if (clientClosed) {
@@ -681,10 +759,10 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
                 sendErrorResponse(req, res, 503, 'Service Unavailable', 'No available workers to stream audio.', parsedUrl.pathname);
                 return;
             }
-            if (!runtime.sources || !urlResult.url) {
+            if (!runtime.sources || !activeUrlResult.url) {
                 throw new Error('Unable to fetch source stream for the requested track.');
             }
-            const fetched = await runtime.sources.getTrackStream(urlResult.newTrack?.info ?? decodedTrack.info, urlResult.url, urlResult.protocol, {
+            const fetched = await runtime.sources.getTrackStream(activeUrlResult.newTrack?.info ?? decodedTrack.info, activeUrlResult.url, activeUrlResult.protocol, {
                 ...additionalData,
                 startTime: seekPositionMs
             });
@@ -999,9 +1077,40 @@ async function handler(nodelink, req, res, _sendResponse, parsedUrl) {
         const isSabr = urlResult.protocol === 'sabr';
         const isLocal = sourceName === 'local';
         if (urlResult.url && !isHls && !isLocal && !isSabr) {
+            let activeUrlResult = urlResult;
             const resource = (await createSeekeableAudioResource('api-stream', urlResult.url, streamStartPositionMs, undefined, streamProcessorRuntime, input.filters, {
                 streamInfo: urlResult,
-                loudnessNormalizer: runtime.options.playback.audio?.loudnessNormalizer
+                loudnessNormalizer: runtime.options.playback.audio?.loudnessNormalizer,
+                refreshUrl: async (status) => {
+                    if (!activeUrlResult.url)
+                        return null;
+                    const activeAdditionalData = (activeUrlResult.additionalData ??
+                        {});
+                    const renewed = await renewTrackUrlResult(runtime, decodedTrack, {
+                        url: activeUrlResult.url,
+                        status,
+                        itag: input.itag ??
+                            activeUrlResult.itag,
+                        additionalData: activeAdditionalData
+                    });
+                    if (!renewed ||
+                        renewed.exception ||
+                        !renewed.url ||
+                        renewed.protocol === 'hls' ||
+                        renewed.protocol === 'sabr') {
+                        return null;
+                    }
+                    const nextSource = renewed.newTrack?.info?.sourceName ?? decodedTrack.info.sourceName;
+                    if (nextSource === 'local' || nextSource === 'deezer')
+                        return null;
+                    activeUrlResult = renewed;
+                    const nextData = (renewed.additionalData ?? {});
+                    return {
+                        url: renewed.url,
+                        proxy: nextData.proxy,
+                        headers: extractStringHeaders(nextData.headers)
+                    };
+                }
             }, input.volume / 100, null, true));
             if (clientClosed) {
                 if (!('exception' in resource)) {

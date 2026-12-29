@@ -10,6 +10,7 @@ import type { RoutePlannerIpBlockEntry } from '../api/routeplanner.types.ts'
 import type { TrackData } from '../index.types.ts'
 import type {
   TrackStreamResult,
+  TrackUrlRejection,
   TrackUrlResult
 } from '../sources/source.types.ts'
 
@@ -439,6 +440,17 @@ export interface SourceManagerLike {
       additionalData?: Record<string, unknown>
     }
   >
+  renewTrackUrl?: (
+    trackInfo: TrackInfoExtended,
+    rejection: TrackUrlRejection
+  ) => Promise<
+    TrackUrlResult & {
+      protocol?: string
+      format?: TrackFormat
+      trackInfo?: TrackInfoExtended
+      additionalData?: Record<string, unknown>
+    }
+  >
   getTrackStream: (
     trackInfo: TrackInfoExtended,
     url: string,
@@ -598,7 +610,11 @@ export type CreateSeekeableAudioResource = (
   endTime: number | undefined,
   nodelink: NodeLink,
   initialFilters: FiltersState,
-  player: { streamInfo: StreamInfo; loudnessNormalizer?: boolean },
+  player: {
+    streamInfo: StreamInfo
+    loudnessNormalizer?: boolean
+    refreshUrl?: import('../../playback/processing/streamProcessor.ts').SeekableUrlRefresher
+  },
   volume: number,
   audioMixer: AudioMixer | null,
   returnPCM?: boolean,

@@ -1,14 +1,5 @@
-var __rewriteRelativeImportExtension = (this && this.__rewriteRelativeImportExtension) || function (path, preserveJsx, extraExtensions, ignoreCase) {
+var __rewriteRelativeImportExtension = (this && this.__rewriteRelativeImportExtension) || function (path, preserveJsx) {
     if (typeof path === "string" && /^\.\.?\//.test(path)) {
-        if (extraExtensions) {
-            for (var extension in extraExtensions) {
-                var suffix = path.slice(-extension.length);
-                if (suffix === extension || ignoreCase && suffix.toLowerCase() === extension.toLowerCase()) {
-                    var output = extraExtensions[extension];
-                    return output === extension ? path : path.slice(0, -extension.length) + output;
-                }
-            }
-        }
         return path.replace(/\.(tsx)$|((?:\.d)?)((?:\.[^./]+?)?)\.([cm]?)ts$/i, function (m, tsx, d, ext, cm) {
             return tsx ? preserveJsx ? ".jsx" : ".js" : d && (!ext || !cm) ? m : (d + ext + "." + cm.toLowerCase() + "js");
         });
@@ -396,6 +387,7 @@ const measuredTasks = new Set([
     'getSources',
     'profilerCommand',
     'getTrackUrl',
+    'renewTrackUrl',
     'startLoadStreamTransport',
     'startStreamTransport'
 ]);
@@ -882,9 +874,53 @@ const openLoadStream = async (id, payload) => {
         !isSabr &&
         sourceName !== 'deezer') {
         const { createSeekeableAudioResource } = await import('../playback/processing/streamProcessor.js');
+        let activeUrlResult = urlResult;
         const resource = await createSeekeableAudioResource(id, urlResult.url, payload.position || 0, undefined, runtime, payload.filters || {}, {
             streamInfo: urlResult,
-            loudnessNormalizer: runtime.options.playback?.audio?.loudnessNormalizer ?? false
+            loudnessNormalizer: runtime.options.playback?.audio?.loudnessNormalizer ?? false,
+            refreshUrl: async (status) => {
+                if (!activeUrlResult.url || !runtime.sources?.renewTrackUrl) {
+                    return null;
+                }
+                const activeData = (activeUrlResult.additionalData ?? {});
+                const renewed = await runtime.sources.renewTrackUrl(trackInfo, {
+                    url: activeUrlResult.url,
+                    status,
+                    itag: payload.itag ??
+                        activeUrlResult.itag,
+                    additionalData: activeData
+                });
+                if (!renewed ||
+                    renewed.exception ||
+                    !renewed.url ||
+                    renewed.protocol === 'hls' ||
+                    renewed.protocol === 'sabr') {
+                    return null;
+                }
+                const nextSource = renewed.newTrack?.info?.sourceName ?? trackInfo.sourceName;
+                if (nextSource === 'local' || nextSource === 'deezer')
+                    return null;
+                activeUrlResult = renewed;
+                const nextData = (renewed.additionalData ?? {});
+                const rawHeaders = nextData.headers;
+                let headers;
+                if (rawHeaders &&
+                    typeof rawHeaders === 'object' &&
+                    !Array.isArray(rawHeaders)) {
+                    const out = {};
+                    for (const [k, v] of Object.entries(rawHeaders)) {
+                        if (typeof v === 'string')
+                            out[k] = v;
+                    }
+                    if (Object.keys(out).length > 0)
+                        headers = out;
+                }
+                return {
+                    url: renewed.url,
+                    proxy: nextData.proxy,
+                    headers
+                };
+            }
         }, (payload.volume ?? 100) / 100, null, true);
         if ('exception' in resource) {
             throw new Error(resource.exception.message);
@@ -1042,6 +1078,34 @@ async function executeTask(taskData, signal) {
                 }
                 break;
             }
+            case 'renewTrackUrl': {
+                const { track, rejection, includeStreamCapabilities } = payload;
+                const start = performance.now();
+                utils.logger('debug', 'SourceWorker', `[Source ${process.pid}] Renewing track URL for '${track.sourceName}' (status=${rejection.status ?? 'unknown'})`);
+                result = await runtime.sources?.renewTrackUrl(track, rejection);
+                const duration = (performance.now() - start).toFixed(1);
+                const isError = result &&
+                    typeof result === 'object' &&
+                    'loadType' in result &&
+                    result.loadType === 'error';
+                const urlRes = !isError
+                    ? result
+                    : undefined;
+                if (includeStreamCapabilities && urlRes) {
+                    result = {
+                        ...urlRes,
+                        streamCapabilities: runtime.sources.getSourceCapabilities(track.sourceName)
+                    };
+                }
+                if (isError) {
+                    const errResult = result;
+                    utils.logger('warn', 'SourceWorker', `[Source ${process.pid}] Failed to renew track URL for '${track.sourceName}' in ${duration}ms: ${errResult.exception?.message || 'unknown error'}`);
+                }
+                else if (urlRes?.url) {
+                    utils.logger('debug', 'SourceWorker', `[Source ${process.pid}] Renewed track URL for '${track.sourceName}' in ${duration}ms (protocol: ${urlRes.protocol || 'http'})`);
+                }
+                break;
+            }
             case 'startLoadStreamTransport':
             case 'startStreamTransport': {
                 const { track, url, protocol, additionalData, outputMode, transportSocketPath, streamIdBytes, securityTokenBytes, maxRecordPayloadBytes, artificialDelayMs } = payload;
@@ -1133,6 +1197,7 @@ async function executeTask(taskData, signal) {
         if (signal.aborted)
             return;
         if (task === 'getTrackUrl' ||
+            task === 'renewTrackUrl' ||
             task === 'startLoadStreamTransport' ||
             task === 'startStreamTransport') {
             finishTask(id, v8.serialize(result), undefined, true);

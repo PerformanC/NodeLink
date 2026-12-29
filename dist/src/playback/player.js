@@ -1508,7 +1508,45 @@ export class Player {
             logger('debug', 'Player', `Seeking with Seekeable to ${position}ms for guild ${this.guildId}`);
             const source = this.nodelink.sources?.getSource?.(playbackTrack.info.sourceName);
             const isVolProtectedSupport = source?.isVolProtectedSupport !== false;
-            const seekResult = await createSeekeableAudioResource(this.guildId, seekUrl, position, this.track?.endTime, this.nodelink, this.filters, this, this.volumePercent / 100, !isVolProtectedSupport ? null : this.audioMixer, false, this.loudnessNormalizer, this._getCrossfadeConfig() !== null, !isVolProtectedSupport
+            let activeSeekUrl = seekUrl;
+            const seekResult = await createSeekeableAudioResource(this.guildId, seekUrl, position, this.track?.endTime, this.nodelink, this.filters, {
+                streamInfo: this.streamInfo,
+                loudnessNormalizer: this.loudnessNormalizer,
+                refreshUrl: this.nodelink.sources?.renewTrackUrl
+                    ? async (status) => {
+                        const activeData = (this.streamInfo?.additionalData ??
+                            {});
+                        const renewed = await this.nodelink.sources.renewTrackUrl?.(playbackTrack.info, {
+                            url: activeSeekUrl,
+                            status,
+                            itag: typeof activeData.itag === 'number'
+                                ? activeData.itag
+                                : undefined,
+                            additionalData: activeData
+                        });
+                        if (!renewed ||
+                            renewed.exception ||
+                            !renewed.url ||
+                            renewed.protocol === 'hls' ||
+                            renewed.protocol === 'sabr') {
+                            return null;
+                        }
+                        activeSeekUrl = renewed.url;
+                        this.streamInfo = {
+                            ...this.streamInfo,
+                            url: renewed.url,
+                            protocol: renewed.protocol,
+                            format: renewed.format,
+                            additionalData: renewed.additionalData
+                        };
+                        const nextData = (renewed.additionalData ?? {});
+                        return {
+                            url: renewed.url,
+                            proxy: nextData.proxy
+                        };
+                    }
+                    : undefined
+            }, this.volumePercent / 100, !isVolProtectedSupport ? null : this.audioMixer, false, this.loudnessNormalizer, this._getCrossfadeConfig() !== null, !isVolProtectedSupport
                 ? 'legacy'
                 : this.getAudioProcessingMode(playbackTrack.info));
             if (signal.aborted || this.destroying || this.track !== playbackTrack) {

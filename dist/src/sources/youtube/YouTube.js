@@ -184,9 +184,9 @@ function rejectionFrom(error) {
     if (error instanceof RejectedPlaybackUrl)
         return error;
     if (error instanceof Error) {
-        const match = /^(?:HTTP status (403|404|410)|Invalid MP4 HTTP Range response \((403|404|410)\)|Playlist fetch failed: (403|404|410))$/.exec(error.message);
+        const match = /^(?:HTTP status (403|404|410)|Unexpected status: (403|404|410)|Invalid MP4 HTTP Range response \((403|404|410)\)|Playlist fetch failed: (403|404|410))$/.exec(error.message);
         if (match) {
-            const status = Number(match[1] ?? match[2] ?? match[3]);
+            const status = Number(match[1] ?? match[2] ?? match[3] ?? match[4]);
             return new RejectedPlaybackUrl('YouTube media URL rejected', status);
         }
     }
@@ -1858,6 +1858,54 @@ export default class YouTubeSource {
             ]);
         return this._getPlaybackUrl(cache, key, track, requested, audioTrackId, forceRefresh);
     }
+    /**
+     * Renews a previously resolved YouTube playback URL after an upstream rejection
+     * (such as HTTP 403/404/410 from passthrough or seekable-stream).
+     *
+     * Marks the failing client (recording 403s toward the cooldown threshold),
+     * invalidates the rejected URL in shared cache, and rotates to a fresh URL
+     * or client.
+     */
+    async renewTrackUrl(track, rejection) {
+        const additionalData = rejection.additionalData;
+        const client = typeof additionalData?.client === 'string'
+            ? additionalData.client
+            : undefined;
+        const ref = additionalData?.youtubePlayback;
+        if (rejection.status === 403 && client) {
+            this._markFailingClient(track.identifier, client, {
+                playbackKey: ref?.key,
+                status: 403
+            });
+        }
+        const target = this.config.targetItag;
+        const requested = rejection.itag ??
+            ref?.itag ??
+            (typeof target === 'number' ? target : undefined);
+        const cache = this.nodelink.trackCacheManager;
+        const canUseSharedCache = !!cache?.supportsSharedUpdates &&
+            (!!ref ||
+                (!this.config.proxies?.length &&
+                    !this.nodelink.options.network?.routePlanner?.ipBlocks?.length &&
+                    !this.nodelink.options.cluster?.streamTransport?.enabled &&
+                    !track.uri?.includes('olak=true')));
+        if (!canUseSharedCache) {
+            return this._resolveTrackUrl(track, requested, true, false);
+        }
+        const audioTrackId = ref?.audioTrackId ??
+            track.audioTrackId;
+        const key = ref?.key ??
+            'playback:' +
+                JSON.stringify([
+                    track.identifier,
+                    requested ?? 'auto',
+                    audioTrackId ?? null,
+                    this.config.clients.playback,
+                    this.config.allowItag ?? [],
+                    this.nodelink.options.playback.audio?.quality
+                ]);
+        return this._getPlaybackUrl(cache, key, track, requested, audioTrackId, true, ref ? { ref, url: rejection.url } : undefined);
+    }
     async _getPlaybackUrl(cache, key, track, itag, audioTrackId, forceRefresh = false, rejected, signal) {
         signal?.throwIfAborted();
         const read = () => cache.get('youtube', key, { shared: true }) ?? {};
@@ -1955,7 +2003,8 @@ export default class YouTubeSource {
                 const stored = playbackResult(row, key, itag, audioTrackId);
                 if (stored && !needsRefresh(row))
                     return stored;
-                if (rejected || value)
+                if (value ||
+                    (rejected && !result.exception && !result.url && !result.newTrack))
                     throw new Error('YouTube URL resolution did not produce a usable URL');
                 return result;
             };

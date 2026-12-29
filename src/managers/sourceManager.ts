@@ -33,6 +33,7 @@ import type {
   TrackData,
   TrackInfo,
   TrackStreamResult,
+  TrackUrlRejection,
   TrackUrlResult
 } from '../typings/sources/source.types.ts'
 import type {
@@ -1105,6 +1106,103 @@ export default class SourcesManager implements SourceManagerLike {
           throw err
         }
       })
+    })
+  }
+
+  /**
+   * Renews a previously resolved track URL after an upstream rejection (e.g. 403/404/410).
+   * Delegates to the source's `renewTrackUrl` hook when present, otherwise falls back
+   * to `getTrackUrl(..., true)`.
+   * @param track - The track metadata.
+   * @param rejection - Rejection details including the failed URL and status.
+   * @returns A promise resolving to the renewed URL result.
+   * @public
+   */
+  public async renewTrackUrl(
+    track: TrackInfo | TrackInfoExtended,
+    rejection: TrackUrlRejection
+  ): Promise<
+    TrackUrlResult & {
+      protocol?: string
+      format?: TrackFormat
+      trackInfo?: TrackInfoExtended
+      additionalData?: Record<string, unknown>
+    }
+  > {
+    const swm = this.nodelink.sourceWorkerManager as
+      | {
+          execute?: <T>(task: string, payload: unknown) => Promise<T>
+          hasAvailableWorkers?: boolean
+        }
+      | undefined
+
+    if (swm?.execute && swm.hasAvailableWorkers) {
+      try {
+        const start = performance.now()
+        const workerResult = await swm.execute<
+          TrackUrlResult & {
+            protocol?: string
+            format?: TrackFormat
+            trackInfo?: TrackInfoExtended
+            additionalData?: Record<string, unknown>
+          }
+        >('renewTrackUrl', {
+          track,
+          rejection
+        })
+        if (workerResult) {
+          const duration = (performance.now() - start).toFixed(1)
+          logger(
+            'debug',
+            'Sources',
+            `Renewed track URL for '${track.sourceName}' via SourceWorker in ${duration}ms (${track.title || track.identifier || 'unknown'})`
+          )
+          return workerResult
+        }
+      } catch (err) {
+        logger(
+          'warn',
+          'Sources',
+          `Source worker renewTrackUrl failed for ${track.sourceName}, falling back to local: ${(err as Error).message}`
+        )
+      }
+    }
+
+    return this.withSourceLease(track.sourceName, async () => {
+      const instance = this.getSource(track.sourceName)
+      if (!instance?.renewTrackUrl) {
+        return await this.getTrackUrl(track, rejection.itag, true)
+      }
+      const sourceRenewTrackUrl = instance.renewTrackUrl
+      const trackStart = performance.now()
+      try {
+        const urlResult = (await sourceRenewTrackUrl.call(
+          instance,
+          track,
+          rejection
+        )) as TrackUrlResult & {
+          protocol?: string
+          format?: TrackFormat
+          trackInfo?: TrackInfoExtended
+          additionalData?: Record<string, unknown>
+        }
+        const trackDuration = Math.round(performance.now() - trackStart)
+        if (urlResult.exception) {
+          this._reportHealthMetric(
+            track.sourceName,
+            false,
+            trackDuration,
+            urlResult.exception.message
+          )
+        } else {
+          this._reportHealthMetric(track.sourceName, true, trackDuration)
+        }
+        return urlResult
+      } catch (err) {
+        const trackDuration = Math.round(performance.now() - trackStart)
+        this._reportHealthMetric(track.sourceName, false, trackDuration, err)
+        throw err
+      }
     })
   }
 
