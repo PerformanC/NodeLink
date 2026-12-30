@@ -2535,6 +2535,7 @@ export class Player {
         /* INFO: New tracks start with their own operation state; stale callbacks no longer reset these flags. */
         this._isRecovering = false
         this._isSeeking = false
+        this._pausedAtPosition = undefined
         this.track = {
           encoded,
           info,
@@ -2726,6 +2727,7 @@ export class Player {
       const result = await seekPromise
       if (isStale()) return false
       if (result) {
+        if (this.isPaused) this._pausedAtPosition = this.position
         this.emitEvent(GatewayEvents.SEEK, {
           position: this.position,
           duration: this.position - startPosition
@@ -4812,6 +4814,8 @@ export class Player {
     }
 
     if (action === 'trackEndSchedule') {
+      /* INFO: Paused playback does not consume media, so it must not schedule its own end; resume re-arms the timer from the paused position. */
+      if (this.isPaused) return false
       if (!this.track?.info) return false
       const endTime = this.track.endTime
       const hasEndTime = endTime !== undefined && endTime > 0
