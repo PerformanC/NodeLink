@@ -29,13 +29,23 @@ let voiceRuntimePromise: Promise<{
 
 const getVoiceRuntime = async () => {
   if (!voiceRuntimePromise) {
+    /*
+      INFO: A rejected runtime must not poison the cache; clear it so the
+        next caller can retry the dynamic imports instead of failing forever.
+    */
     voiceRuntimePromise = Promise.all([
       import('@performanc/voice'),
       import('../playback/opus/Opus.ts')
-    ]).then(([discordVoiceModule, opusModule]) => ({
-      discordVoice: discordVoiceModule.default,
-      OpusDecoder: opusModule.Decoder
-    }))
+    ]).then(
+      ([discordVoiceModule, opusModule]) => ({
+        discordVoice: discordVoiceModule.default,
+        OpusDecoder: opusModule.Decoder
+      }),
+      (err: unknown) => {
+        voiceRuntimePromise = null
+        throw err
+      }
+    )
   }
 
   return voiceRuntimePromise
@@ -59,8 +69,23 @@ export function createVoiceRelay({
 
   const formatInfo = resolveVoiceFormat(format, logger)
   const activeStreams = new Map<string, ActiveStreamEntry>()
+  const pendingStarts = new Map<string, { cancelled: boolean }>()
   let pcmEnabled = formatInfo.name === 'pcm_s16le'
   let activeFormatCode = formatInfo.code
+
+  /*
+    INFO: Preload the dynamic runtime eagerly so the first spoken frame does
+      not pay the import cost. A failure here is logged and retried on the
+      next start, since the runtime cache resets itself on rejection.
+  */
+  const ready: Promise<void> = getVoiceRuntime().then(
+    () => {},
+    (err: Error) => {
+      if (logger) {
+        logger('error', 'Voice', `Voice runtime preload failed: ${err.message}`)
+      }
+    }
+  )
 
   const now = (): number => Date.now() >>> 0
 
@@ -107,9 +132,23 @@ export function createVoiceRelay({
     userId: string,
     ssrc: number
   ): Promise<void> => {
-    const { discordVoice, OpusDecoder } = await getVoiceRuntime()
     const key = `${guildId}:${ssrc}`
-    if (activeStreams.has(key)) return
+    if (activeStreams.has(key) || pendingStarts.has(key)) return
+
+    const pending = { cancelled: false }
+    pendingStarts.set(key, pending)
+
+    /*
+      INFO: Drop the pending entry as soon as the runtime settles. After the
+        await resolves, the rest of this handler runs synchronously, so no
+        speakStart can interleave between the cleanup and the checks below.
+    */
+    const runtime = await getVoiceRuntime().finally(() => {
+      if (pendingStarts.get(key) === pending) pendingStarts.delete(key)
+    })
+    const { discordVoice, OpusDecoder } = runtime
+
+    if (pending.cancelled || activeStreams.has(key)) return
 
     const stream = discordVoice.getSpeakStream(ssrc, guildId)
     if (!stream) return
@@ -191,20 +230,24 @@ export function createVoiceRelay({
 
   const handleSpeakStop = (
     guildId: string,
-    userId: string,
+    _userId: string,
     ssrc: number
   ): void => {
     const key = `${guildId}:${ssrc}`
+    const pending = pendingStarts.get(key)
+    if (pending) {
+      pending.cancelled = true
+      pendingStarts.delete(key)
+    }
+
     const entry = cleanupStream(key)
-    const finalUserId = entry?.userId || userId
-    const formatCode = entry?.formatCode ?? activeFormatCode
-    if (!finalUserId) return
+    if (!entry) return
 
     const stopFrame = buildVoiceFrame(
       VOICE_FRAME_OPS.stop,
-      formatCode,
+      entry.formatCode,
       guildId,
-      finalUserId,
+      entry.userId,
       ssrc,
       now(),
       EMPTY_BUFFER
@@ -251,7 +294,7 @@ export function createVoiceRelay({
     conn._voiceRelayAttached = false
   }
 
-  return { attach, detach }
+  return { attach, detach, ready }
 }
 
 export class VoiceRouter {

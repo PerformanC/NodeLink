@@ -92,6 +92,13 @@ export interface VoiceRelay {
    * @param connection - The voice connection to detach from.
    */
   detach: (connection: VoiceConnection) => void
+  /**
+   * Promise that resolves once the dynamic voice runtime has been
+   * preloaded (or rejects safely after logging a preload failure).
+   * Awaiting it before the first speakStart removes the cold-start
+   * import cost from the first spoken frame.
+   */
+  ready: Promise<void>
 }
 
 /**
