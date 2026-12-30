@@ -3458,6 +3458,12 @@ export abstract class BaseClient {
 
       hlsUrl: (streamingData.hlsManifestUrl as string | undefined) || null,
 
+      dashUrl:
+        decodedTrack.isStream &&
+        typeof streamingData.dashManifestUrl === 'string'
+          ? streamingData.dashManifestUrl
+          : undefined,
+
       formats: allMappedFormats
     }
   }

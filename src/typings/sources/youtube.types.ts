@@ -666,6 +666,9 @@ export interface YouTubePlayerResponse {
     /** HLS manifest URL for live streams */
     hlsManifestUrl?: string
 
+    /** DASH manifest supplied alongside HLS. */
+    dashManifestUrl?: string
+
     /** Server-side ABR streaming URL */
     serverAbrStreamingUrl?: string
 
@@ -992,6 +995,9 @@ export interface TrackUrlData {
   format?: string | null
   /** HLS manifest URL for HLS streaming protocol. */
   hlsUrl?: string | null
+
+  /** Optional audio source for live playback. */
+  dashUrl?: string
   /** Array of available format entries with their metadata. */
   formats?: FormatEntry[]
   /** The specific itag used for this track URL. */
@@ -1083,6 +1089,9 @@ export interface StreamResult {
  * @public
  */
 export interface TrackUrlAdditionalData {
+  /** Live manifest from the client that resolved the HLS URL. */
+  dashUrl?: string
+
   /** Total content length in bytes for the media resource, or `null` when unknown. */
   contentLength?: number | null
   /** Proxy snapshot used during URL resolution, for latency reporting and cache validation. */

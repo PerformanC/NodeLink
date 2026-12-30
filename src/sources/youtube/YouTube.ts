@@ -199,6 +199,7 @@ class YouTubeProxyManager {
 }
 type YouTubePlayback = {
   url: string
+  dashUrl?: string
   protocol: 'http' | 'hls'
   format: string
   itag?: number
@@ -299,6 +300,7 @@ function playbackResult(
       contentLength: value.contentLength,
       itag: value.itag,
       client: value.client,
+      dashUrl: value.dashUrl,
       youtubePlayback: {
         key,
         generation: row.generation,
@@ -2663,6 +2665,7 @@ export default class YouTubeSource implements SourceVariantHandler {
       itag: result.itag,
       isLive: typeof result.isLive === 'boolean' ? result.isLive : undefined,
       contentLength: data?.contentLength ?? undefined,
+      dashUrl: data?.dashUrl,
       client: data?.client
     }
   }
@@ -2785,6 +2788,13 @@ export default class YouTubeSource implements SourceVariantHandler {
         )
 
         const proxyLatency = Date.now() - proxyStartTime
+
+        /* INFO: A direct DASH request must never bypass a configured route. */
+        const dashUrl =
+          proxyToUse ||
+          this.nodelink.options.network?.routePlanner?.ipBlocks?.length
+            ? undefined
+            : urlData.dashUrl
 
         if (urlData.exception) {
           const premiereReason =
@@ -2979,6 +2989,7 @@ export default class YouTubeSource implements SourceVariantHandler {
                 protocol: 'hls',
                 format: 'mpegts',
                 additionalData: {
+                  dashUrl,
                   client: clientName,
                   proxy: proxyToUse
                 }
@@ -3034,6 +3045,7 @@ export default class YouTubeSource implements SourceVariantHandler {
               protocol: 'hls',
               format: 'mpegts',
               additionalData: {
+                dashUrl,
                 client: clientName,
                 proxy: proxyToUse
               }
@@ -3713,7 +3725,28 @@ export default class YouTubeSource implements SourceVariantHandler {
       }
 
       if (protocol === 'hls') {
-        return this._loadHlsStream(url, cancelSignal, streamKey)
+        const result = await this._openManifest(
+          url,
+          decodedTrack,
+          additionalData
+        )
+        const { stream } = result
+
+        cancelSignal.cancel = () => stream.destroy()
+
+        stream.once('close', () => {
+          cancelSignal.aborted = true
+
+          if (this.activeStreams.get(streamKey) === cancelSignal) {
+            this.activeStreams.delete(streamKey)
+          }
+        })
+
+        if (cancelSignal.aborted) {
+          stream.destroy()
+        }
+
+        return result
       }
 
       if (!url) throw new Error('No direct URL')
@@ -4072,24 +4105,57 @@ export default class YouTubeSource implements SourceVariantHandler {
     await ready
     return { stream, type }
   }
-  /**
-   * Creates an HLS stream handler for the given manifest URL.
-   *
-   * Configures n-token decryption for segment URLs and wires up
-   * cancellation via the shared cancel signal.
-   *
-   * @param url - HLS manifest URL.
-   * @param cancelSignal - Shared cancel token for stream abort.
-   * @param streamKey - Unique key for tracking this stream in the active streams map.
-   * @returns A {@link StreamResult} containing the HLS handler stream.
-   */
-  private _loadHlsStream(
-    url: string,
-    cancelSignal: CancelSignal,
-    streamKey: string | symbol
-  ): StreamResult {
+  private async _openManifest(
+    hlsUrl: string,
+    track: TrackInfo,
+    data?: PlaybackData
+  ) {
+    const clientName = data?.client
+
+    if (
+      !track.isStream ||
+      !clientName ||
+      !data?.dashUrl ||
+      data.startTime ||
+      data.proxy
+    ) {
+      return { stream: this._createHlsStream(hlsUrl) }
+    }
+
+    const { openLiveDash } = await import('./liveDash.ts')
+
+    const stream = openLiveDash({
+      manifest: data.dashUrl,
+      signal: data.signal,
+      hls: () => this._createHlsStream(hlsUrl),
+
+      renew: async () => {
+        const client = this.clients[clientName]
+
+        if (!client || this.rejectOAuthClientWithoutToken(clientName)) {
+          return
+        }
+
+        const next: TrackUrlData = await client.getTrackUrl(
+          track,
+          this.ytContext,
+          this.cipherManager,
+          null
+        )
+
+        hlsUrl = next.hlsUrl || hlsUrl
+
+        return next.dashUrl
+      }
+    })
+
+    return { stream, type: 'audio/aac' }
+  }
+
+  private _createHlsStream(url: string) {
     const playerScriptPromise = this.cipherManager.getCachedPlayerScript()
-    const stream = new HLSHandler(url, {
+
+    return new HLSHandler(url, {
       type: 'mpegts',
       selectVariant: ({ variants, audioGroups }) => {
         const audioOnly = variants.find(
@@ -4143,15 +4209,6 @@ export default class YouTubeSource implements SourceVariantHandler {
         return null
       }
     })
-
-    cancelSignal.cancel = () => stream.destroy()
-    stream.once('close', () => {
-      cancelSignal.aborted = true
-      if (this.activeStreams.get(streamKey) === cancelSignal)
-        this.activeStreams.delete(streamKey)
-    })
-
-    return { stream }
   }
   /**
    * Streams audio from a direct HTTP URL using a single-pass download.

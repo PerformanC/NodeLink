@@ -2377,6 +2377,10 @@ export class BaseClient {
             mimeType: resolvedFormat?.mimeType || undefined,
             itag: resolvedFormat?.itag,
             hlsUrl: streamingData.hlsManifestUrl || null,
+            dashUrl: decodedTrack.isStream &&
+                typeof streamingData.dashManifestUrl === 'string'
+                ? streamingData.dashManifestUrl
+                : undefined,
             formats: allMappedFormats
         };
     }
