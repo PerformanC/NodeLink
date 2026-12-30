@@ -180,6 +180,7 @@ export class Player {
   private _isResuming = false
   private _pendingTrackStartFade = false
   private _ignoreIdleStoppedUntil = 0
+  private _loadFailedEndSent = false
   private _lyricsBasePosition = 0
   private _lyricsBasePackets = 0
   private _lyricsMarkerTimer: NodeJS.Timeout | null = null
@@ -1106,6 +1107,7 @@ export class Player {
     this._preloadGeneration += 1
     this._cancelPlaybackOpening()
     this._isStopping = false
+    this._loadFailedEndSent = false
     this._destroyCrossfadeResources()
     this._crossfadePreparationSafetyMs = 0
     if (this.nextResource) {
@@ -1323,6 +1325,23 @@ export class Player {
     reason: EndReason,
     extra: Record<string, unknown> = {}
   ): void {
+    /*
+      INFO: A track that failed to load ends exactly once. The stop() that
+      follows the failure would otherwise report a second `stopped` end for
+      the same track, which clients read as their own stop action.
+    */
+    if (this._loadFailedEndSent) {
+      logger(
+        'debug',
+        'Player',
+        `Suppressing duplicate track end (${reason}) after load failure for guild ${this.guildId}`
+      )
+      return
+    }
+    if (reason === EndReasons.LOAD_FAILED) {
+      this._loadFailedEndSent = true
+    }
+
     const trackToEmit = this.holoTrack || this.track
     this.emitEvent(GatewayEvents.TRACK_END, {
       track: trackToEmit,
@@ -2535,6 +2554,7 @@ export class Player {
         /* INFO: New tracks start with their own operation state; stale callbacks no longer reset these flags. */
         this._isRecovering = false
         this._isSeeking = false
+        this._loadFailedEndSent = false
         this.track = {
           encoded,
           info,
