@@ -180,6 +180,7 @@ export class Player {
   private _isResuming = false
   private _pendingTrackStartFade = false
   private _ignoreIdleStoppedUntil = 0
+  private _trackEndTimerBaseMs: number | null = null
   private _lyricsBasePosition = 0
   private _lyricsBasePackets = 0
   private _lyricsMarkerTimer: NodeJS.Timeout | null = null
@@ -724,6 +725,20 @@ export class Player {
           `Preserved paused state on reconnection for guild ${this.guildId}`
         )
       }
+      if (
+        this.track &&
+        !this.isPaused &&
+        !this.isUpdatingTrack &&
+        this._trackEndTimerBaseMs !== null &&
+        !this._fadeTimers?.trackEnd
+      ) {
+        const resumeAt = Math.max(
+          this._trackEndTimerBaseMs,
+          this._realPosition()
+        )
+        this._fading('trackEndSchedule', { startPosition: resumeAt })
+      }
+      this._trackEndTimerBaseMs = null
     } else if (state.status === 'connecting') {
       if (previousStatus !== 'disconnected' || this.connection?.audioStream) {
         logger(
@@ -735,8 +750,10 @@ export class Player {
           guildId: this.guildId,
           voice: structuredClone(this.voice)
         })
+        this._holdTrackEndTimer()
       }
     } else if (state.status === 'disconnected') {
+      this._holdTrackEndTimer()
       const reason = state.reason
       /*
         INFO: The voice library checks socket identity before emitting a remote
@@ -968,6 +985,7 @@ export class Player {
         guildId: this.guildId,
         voice: structuredClone(this.voice)
       })
+      this._holdTrackEndTimer()
     }
   }
 
@@ -1100,6 +1118,18 @@ export class Player {
   }
 
   /**
+   * Holds the scheduled track end during a voice reconnection so a
+   * stalled socket cannot end a healthy track. The timer is re-armed
+   * from the held position once the connection is established again.
+   */
+  private _holdTrackEndTimer(): void {
+    if (!this._fadeTimers?.trackEnd) return
+    clearTimeout(this._fadeTimers.trackEnd)
+    this._fadeTimers.trackEnd = null
+    this._trackEndTimerBaseMs = this._realPosition()
+  }
+
+  /**
    * Resets track and lyric state after a track ends.
    */
   private _resetTrack(): void {
@@ -1124,6 +1154,7 @@ export class Player {
     this.position = 0
     this._pausedAtPosition = undefined
     this._resumePositionMs = null
+    this._trackEndTimerBaseMs = null
     this._lastStreamDataTime = 0
     this.reportedStallTime = 0
     this.streamInfo = null
@@ -2535,6 +2566,8 @@ export class Player {
         /* INFO: New tracks start with their own operation state; stale callbacks no longer reset these flags. */
         this._isRecovering = false
         this._isSeeking = false
+        this._pausedAtPosition = undefined
+        this._trackEndTimerBaseMs = null
         this.track = {
           encoded,
           info,
@@ -2726,6 +2759,7 @@ export class Player {
       const result = await seekPromise
       if (isStale()) return false
       if (result) {
+        if (this.isPaused) this._pausedAtPosition = this.position
         this.emitEvent(GatewayEvents.SEEK, {
           position: this.position,
           duration: this.position - startPosition
@@ -4812,6 +4846,8 @@ export class Player {
     }
 
     if (action === 'trackEndSchedule') {
+      /* INFO: Paused playback does not consume media, so it must not schedule its own end; resume re-arms the timer from the paused position. */
+      if (this.isPaused) return false
       if (!this.track?.info) return false
       const endTime = this.track.endTime
       const hasEndTime = endTime !== undefined && endTime > 0
