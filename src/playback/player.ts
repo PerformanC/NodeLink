@@ -179,6 +179,7 @@ export class Player {
   private _fadeTimers: FadeTimers = { trackEnd: null, pause: null, stop: null }
   private _isResuming = false
   private _pendingTrackStartFade = false
+  private _reconnectEmitted = false
   private _ignoreIdleStoppedUntil = 0
   private _lyricsBasePosition = 0
   private _lyricsBasePackets = 0
@@ -699,6 +700,7 @@ export class Player {
         'Player',
         `Voice connection established for guild ${this.guildId} in session ${this.session.id}`
       )
+      this._reconnectEmitted = false
       this.emitEvent(GatewayEvents.PLAYER_CONNECTED, {
         guildId: this.guildId,
         voice: structuredClone(this.voice)
@@ -726,15 +728,31 @@ export class Player {
       }
     } else if (state.status === 'connecting') {
       if (previousStatus !== 'disconnected' || this.connection?.audioStream) {
-        logger(
-          'info',
-          'Player',
-          `Voice connection is reconnecting for guild ${this.guildId}`
-        )
-        this.emitEvent(GatewayEvents.PLAYER_RECONNECTING, {
-          guildId: this.guildId,
-          voice: structuredClone(this.voice)
-        })
+        if (this._reconnectEmitted) {
+          logger(
+            'debug',
+            'Player',
+            `Suppressed duplicate reconnecting event for guild ${this.guildId}`
+          )
+        } else {
+          this._reconnectEmitted = true
+          logger(
+            'info',
+            'Player',
+            `Voice connection is reconnecting for guild ${this.guildId}`
+          )
+          this.emitEvent(GatewayEvents.PLAYER_RECONNECTING, {
+            guildId: this.guildId,
+            voice: structuredClone(this.voice),
+            position: this._realPosition(),
+            track: this.track
+              ? {
+                  encoded: this.track.encoded,
+                  userData: this.track.userData
+                }
+              : undefined
+          })
+        }
       }
     } else if (state.status === 'disconnected') {
       const reason = state.reason
@@ -959,15 +977,31 @@ export class Player {
     ) {
       this.isPaused = true
     } else if (state.status === 'idle' && state.reason === 'reconnecting') {
-      logger(
-        'info',
-        'Player',
-        `Voice library reports reconnecting for guild ${this.guildId}`
-      )
-      this.emitEvent(GatewayEvents.PLAYER_RECONNECTING, {
-        guildId: this.guildId,
-        voice: structuredClone(this.voice)
-      })
+      if (this._reconnectEmitted) {
+        logger(
+          'debug',
+          'Player',
+          `Suppressing duplicate reconnecting event for guild ${this.guildId}`
+        )
+      } else {
+        this._reconnectEmitted = true
+        logger(
+          'info',
+          'Player',
+          `Voice library reports reconnecting for guild ${this.guildId}`
+        )
+        this.emitEvent(GatewayEvents.PLAYER_RECONNECTING, {
+          guildId: this.guildId,
+          voice: structuredClone(this.voice),
+          position: this._realPosition(),
+          track: this.track
+            ? {
+                encoded: this.track.encoded,
+                userData: this.track.userData
+              }
+            : undefined
+        })
+      }
     }
   }
 
@@ -1120,6 +1154,7 @@ export class Player {
     this._isRecovering = false
     this._isSeeking = false
     this.holoTrack = null
+    this._reconnectEmitted = false
     this.isPaused = false
     this.position = 0
     this._pausedAtPosition = undefined
