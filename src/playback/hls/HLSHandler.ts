@@ -206,7 +206,9 @@ export default class HLSHandler extends PassThrough {
 
       let parsed: HLSPlaylist
       try {
-        parsed = parsePlaylist(playlistContent as string, this.currentUrl)
+        parsed = parsePlaylist(playlistContent as string, this.currentUrl, {
+          maxLiveSegments: 32
+        })
       } catch (e) {
         if (this.currentUrl !== this.masterUrl) {
           this.currentUrl = this.masterUrl

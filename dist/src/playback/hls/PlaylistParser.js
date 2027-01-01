@@ -1,51 +1,89 @@
+function countExtInf(content) {
+    let count = 0;
+    let pos = 0;
+    while (pos < content.length) {
+        const idx = content.indexOf('#EXTINF:', pos);
+        if (idx === -1)
+            break;
+        count++;
+        pos = idx + 8;
+    }
+    return count;
+}
+function nextNonEmptyLine(content, from) {
+    let pos = from;
+    const len = content.length;
+    while (pos < len) {
+        const nl = content.indexOf('\n', pos);
+        const end = nl === -1 ? len : nl;
+        const raw = content.slice(pos, end).trim();
+        pos = nl === -1 ? len : nl + 1;
+        if (raw.length > 0)
+            return { line: raw, next: pos };
+    }
+    return null;
+}
 /**
  * Parses an HLS playlist content.
  *
  * @param content - The playlist string content.
  * @param baseUrl - The base URL for resolving relative URIs.
+ * @param options - Optional parsing bounds for large live playlists.
  * @returns A parsed HLS playlist (Master or Media).
  * @throws Error if the format is invalid.
  * @public
  */
-export function parse(content, baseUrl) {
+export function parse(content, baseUrl, options) {
     if (!content.includes('#EXT')) {
         throw new Error('Invalid HLS playlist format');
     }
-    const lines = content
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter(Boolean);
-    if (lines.some((l) => l.startsWith('#EXT-X-STREAM-INF'))) {
+    if (content.includes('#EXT-X-STREAM-INF')) {
+        const lines = content
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean);
         const { variants, audioGroups } = parseMaster(lines, baseUrl);
         return { isMaster: true, variants, audioGroups };
     }
+    const isLive = !content.includes('#EXT-X-ENDLIST');
     const result = {
         isMaster: false,
         mediaSequence: 0,
         targetDuration: 5,
-        isLive: !content.includes('#EXT-X-ENDLIST'),
+        isLive,
         segments: []
     };
+    let keepFromIndex = 0;
+    const maxLive = options?.maxLiveSegments;
+    if (isLive && typeof maxLive === 'number' && maxLive > 0) {
+        const totalSegments = countExtInf(content);
+        if (totalSegments > maxLive) {
+            keepFromIndex = totalSegments - maxLive;
+        }
+    }
     let currentKey = null;
     let currentMap = null;
     let mediaSequence = 0;
     let lastByteRange = null;
     let segmentIndex = 0;
     let pendingDiscontinuity = false;
-    for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-        if (line === undefined)
-            continue;
+    let pos = 0;
+    while (pos < content.length) {
+        const entry = nextNonEmptyLine(content, pos);
+        if (!entry)
+            break;
+        const line = entry.line;
+        pos = entry.next;
         if (line.startsWith('#EXT-X-MEDIA-SEQUENCE:')) {
-            const parts = line.split(':');
-            if (parts[1])
-                mediaSequence = parseInt(parts[1], 10);
+            const colon = line.indexOf(':');
+            if (colon !== -1)
+                mediaSequence = parseInt(line.slice(colon + 1), 10);
             result.mediaSequence = mediaSequence;
         }
         else if (line.startsWith('#EXT-X-TARGETDURATION:')) {
-            const parts = line.split(':');
-            if (parts[1])
-                result.targetDuration = parseFloat(parts[1]);
+            const colon = line.indexOf(':');
+            if (colon !== -1)
+                result.targetDuration = parseFloat(line.slice(colon + 1));
         }
         else if (line.startsWith('#EXT-X-DISCONTINUITY') &&
             !line.startsWith('#EXT-X-DISCONTINUITY-SEQUENCE')) {
@@ -53,10 +91,10 @@ export function parse(content, baseUrl) {
         }
         else if (line.startsWith('#EXT-X-KEY:')) {
             /* INFO: Shared key and map attributes can outlive the playlist text. */
-            currentKey = parseAttributes(Buffer.from(line).toString(), baseUrl);
+            currentKey = parseAttributes(line, baseUrl);
         }
         else if (line.startsWith('#EXT-X-MAP:')) {
-            const attrs = parseAttributes(Buffer.from(line).toString(), baseUrl);
+            const attrs = parseAttributes(line, baseUrl);
             currentMap = {
                 uri: typeof attrs.uri === 'string' ? attrs.uri : undefined,
                 byteRange: typeof attrs.byterange === 'string'
@@ -65,38 +103,65 @@ export function parse(content, baseUrl) {
             };
         }
         else if (line.startsWith('#EXTINF:')) {
-            const parts = line.split(':');
-            const part1 = parts[1];
-            if (!part1)
-                continue;
-            const duration = parseFloat(part1.split(',')[0] || '0');
-            let j = i + 1;
-            while (j < lines.length) {
-                const nextLine = lines[j];
-                if (nextLine === undefined || !nextLine.startsWith('#'))
-                    break;
-                if (nextLine.startsWith('#EXT-X-BYTERANGE:')) {
-                    lastByteRange = parseByteRange(nextLine, lastByteRange);
-                }
-                j++;
-            }
-            if (j < lines.length) {
-                const segmentUrl = lines[j];
-                if (segmentUrl) {
-                    result.segments.push({
-                        url: new URL(segmentUrl, baseUrl).toString(),
-                        duration,
-                        key: currentKey,
-                        map: currentMap,
-                        byteRange: lastByteRange,
-                        sequence: mediaSequence + segmentIndex,
-                        discontinuity: pendingDiscontinuity
-                    });
+            if (segmentIndex < keepFromIndex) {
+                // Fast-skip old live segments without slicing/allocating long URLs.
+                while (pos < content.length) {
+                    const nl = content.indexOf('\n', pos);
+                    const end = nl === -1 ? content.length : nl;
+                    const first = content.charCodeAt(pos);
+                    // Skip blank lines and whitespace-only leading chars cheaply.
+                    let start = pos;
+                    while (start < end && content.charCodeAt(start) <= 32)
+                        start++;
+                    pos = nl === -1 ? content.length : nl + 1;
+                    if (start >= end)
+                        continue;
+                    if (content.charCodeAt(start) === 35 /* '#' */) {
+                        if (content.startsWith('#EXT-X-BYTERANGE:', start)) {
+                            lastByteRange = parseByteRange(content.slice(start, end).trim(), lastByteRange);
+                        }
+                        continue;
+                    }
+                    // Non-comment line is the skipped segment URL.
                     segmentIndex++;
                     lastByteRange = null;
                     pendingDiscontinuity = false;
-                    i = j;
+                    break;
                 }
+                continue;
+            }
+            const colon = line.indexOf(':');
+            const part1 = colon !== -1 ? line.slice(colon + 1) : '';
+            if (!part1)
+                continue;
+            const duration = parseFloat(part1.split(',')[0] || '0');
+            let segEntry = nextNonEmptyLine(content, pos);
+            while (segEntry && segEntry.line.startsWith('#')) {
+                if (segEntry.line.startsWith('#EXT-X-BYTERANGE:')) {
+                    lastByteRange = parseByteRange(segEntry.line, lastByteRange);
+                }
+                pos = segEntry.next;
+                segEntry = nextNonEmptyLine(content, pos);
+            }
+            if (segEntry) {
+                pos = segEntry.next;
+                const segmentUrl = segEntry.line;
+                const resolvedUrl = segmentUrl.startsWith('http://') ||
+                    segmentUrl.startsWith('https://')
+                    ? segmentUrl
+                    : new URL(segmentUrl, baseUrl).toString();
+                result.segments.push({
+                    url: resolvedUrl,
+                    duration,
+                    key: currentKey,
+                    map: currentMap,
+                    byteRange: lastByteRange,
+                    sequence: mediaSequence + segmentIndex,
+                    discontinuity: pendingDiscontinuity
+                });
+                segmentIndex++;
+                lastByteRange = null;
+                pendingDiscontinuity = false;
             }
         }
     }

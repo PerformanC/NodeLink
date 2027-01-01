@@ -51,6 +51,22 @@ async function download(url: string, signal: AbortSignal, sequence?: number) {
   return body
 }
 
+function parseSegmentDurationMs(audio: string): number {
+  const listTag = /<SegmentList\b([^>]*)>/.exec(audio)?.[1]
+  if (!listTag) return 2000
+  const duration = Number(listTag.match(/\bduration="(\d+)"/)?.[1])
+  const timescale = Number(listTag.match(/\btimescale="(\d+)"/)?.[1] ?? '1')
+  if (
+    !Number.isFinite(duration) ||
+    !Number.isFinite(timescale) ||
+    duration <= 0 ||
+    timescale <= 0
+  ) {
+    return 2000
+  }
+  return Math.max(250, (duration / timescale) * 1000)
+}
+
 function audioSegments(xml: string, last?: number) {
   if (!/<MPD\b[^>]*\btype="dynamic"/.test(xml)) {
     throw new Error('Expected a live manifest')
@@ -75,8 +91,10 @@ function audioSegments(xml: string, last?: number) {
     throw new Error('Missing AAC-LC segment list')
   }
 
+  const segDurationMs = parseSegmentDurationMs(audio)
+
   /* INFO: Only the live edge is needed, even on broadcasts with hours of DVR. */
-  const tail = audio.slice(-4096)
+  const tail = audio.slice(-32768)
   const entries = [
     ...tail.matchAll(/<SegmentURL\s+media="(sq\/(\d+)(?:\/[^"]*)?)"/g)
   ]
@@ -89,7 +107,14 @@ function audioSegments(xml: string, last?: number) {
   const pending = []
   let previous = last
 
-  for (const [, path, id] of entries.slice(last === undefined ? -4 : -8)) {
+  const initialCount = Math.max(
+    4,
+    Math.min(entries.length, Math.ceil(8000 / segDurationMs))
+  )
+  const windowEntries =
+    last === undefined ? entries.slice(-initialCount) : entries
+
+  for (const [, path, id] of windowEntries) {
     const sequence = Number(id)
 
     if (last !== undefined && sequence <= last) {
@@ -122,11 +147,16 @@ async function nextWindow(
     }
 
     const started = performance.now()
-    const xml = await download(manifest, signal)
-    const segments = audioSegments(xml.toString(), last)
+    const xml = (await download(manifest, signal)).toString()
+    const segments = audioSegments(xml, last)
 
     if (segments.length) {
-      return { segments, refreshAt: started + 10000 }
+      const segDurationMs = parseSegmentDurationMs(xml)
+      const refreshMs = Math.max(
+        2000,
+        Math.min(10000, Math.floor(segDurationMs * Math.max(2, segments.length - 1)))
+      )
+      return { segments, refreshAt: started + refreshMs }
     }
   }
 

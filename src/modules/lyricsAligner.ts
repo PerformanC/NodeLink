@@ -148,6 +148,13 @@ function getLineWords(text?: string): string[] {
  * @returns Best sequence match or null.
  * @internal
  */
+function isSimilarWord(a: string, b: string, threshold = 0.75): boolean {
+  const maxLen = Math.max(a.length, b.length)
+  if (maxLen === 0) return false
+  if (Math.abs(a.length - b.length) >= maxLen * (1 - threshold)) return false
+  return similarity(a, b) > threshold
+}
+
 function findBestSequenceMatch(
   targetWords: string[],
   ytWords: FlattenedYouTubeWord[],
@@ -166,20 +173,20 @@ function findBestSequenceMatch(
     if (!yw) break
     if (yw.time > searchWindowEnd) break
 
-    if (similarity(keys[0] || '', yw.text) > 0.75) {
+    if (isSimilarWord(keys[0] || '', yw.text, 0.75)) {
       let matchCount = 1
       const checkLen = Math.min(keys.length, ytWords.length - i)
 
       let ytOffset = 0
       for (let k = 1; k < checkLen; k++) {
         const candidate = ytWords[i + k + ytOffset]
-        if (candidate && similarity(keys[k] || '', candidate.text) > 0.75) {
+        if (candidate && isSimilarWord(keys[k] || '', candidate.text, 0.75)) {
           matchCount++
         } else {
           const offsetCandidate = ytWords[i + k + ytOffset + 1]
           if (
             offsetCandidate &&
-            similarity(keys[k] || '', offsetCandidate.text) > 0.75
+            isSimilarWord(keys[k] || '', offsetCandidate.text, 0.75)
           ) {
             matchCount++
             ytOffset++
@@ -221,10 +228,12 @@ export function alignLyrics(
   let currentOffset = 0
   let offsetInitialized = false
   let pendingDeviation: PendingDeviation | null = null
+  let consecutiveMisses = 0
 
   const MAX_JUMP_MS = 2500
   const SEARCH_LOOKAHEAD = 25000
   const EXTENDED_LOOKAHEAD = 90000
+  const MAX_UNINITIALIZED_MISSES = 15
 
   for (let i = 0; i < hqLyrics.length; i++) {
     const line = hqLyrics[i]
@@ -254,6 +263,7 @@ export function alignLyrics(
     let offsetToUse = currentOffset
 
     if (match) {
+      consecutiveMisses = 0
       const instantOffset = match.time - line.time
 
       if (!offsetInitialized) {
@@ -289,6 +299,10 @@ export function alignLyrics(
       }
     } else {
       offsetToUse = currentOffset
+      consecutiveMisses++
+      if (!offsetInitialized && consecutiveMisses >= MAX_UNINITIALIZED_MISSES) {
+        return hqLyrics
+      }
     }
 
     if (!offsetInitialized) {

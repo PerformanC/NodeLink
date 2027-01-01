@@ -49,7 +49,8 @@ export default class CredentialManager extends BaseCacheManager<unknown> {
       saveDelayMs: DEFAULT_SAVE_DELAY_MS,
       cleanupIntervalMs: DEFAULT_CLEANUP_INTERVAL_MS,
       version: CREDENTIALS_VERSION,
-      diskCacheEnabled: nodelink.options.cache?.diskEnabled ?? true
+      diskCacheEnabled: nodelink.options.cache?.diskEnabled ?? true,
+      criticalWrites: true
     })
 
     this.nodelink = nodelink

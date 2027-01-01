@@ -36,21 +36,58 @@ export interface BaseCacheOptions {
   version?: number
   diskCacheEnabled?: boolean
   maxHotEntries?: number
+  /** Retry writes asynchronously when SQLite reports SQLITE_BUSY/LOCKED. */
+  criticalWrites?: boolean
+  /** SQLite busy timeout in milliseconds (kept low to avoid stalling the event loop). */
+  busyTimeoutMs?: number
 }
+
+type PendingWrite =
+  | {
+      op: 'set'
+      serialized: string
+      createdAt: number
+      updatedAt: number
+      expiresAt: number | null
+      entry: BaseCacheEntry<unknown>
+    }
+  | {
+      op: 'delete'
+    }
 
 const DEFAULT_DATABASE_PATH = './.cache/cache.db'
 const DEFAULT_MAX_HOT_ENTRIES = 250
+const DEFAULT_BUSY_TIMEOUT_MS = 50
+const MAX_CHANGE_EVENTS_PER_SYNC = 128
+const MAX_STORED_CHANGE_EVENTS = 500
+const WRITE_RETRY_DELAYS_MS = [25, 50, 100, 200, 400, 400]
+
+const isSqliteBusyError = (error: unknown): boolean => {
+  if (typeof error === 'object' && error !== null) {
+    const errcode = (error as { errcode?: unknown }).errcode
+    if (errcode === 5 || errcode === 6) return true
+  }
+  const message =
+    error instanceof Error ? error.message : String(error ?? '')
+  return /SQLITE_BUSY|SQLITE_LOCKED|database is locked|database table is locked/i.test(
+    message
+  )
+}
 
 let sharedDatabase: DatabaseSync | null = null
 
-function getSharedDatabase(dbPath: string): DatabaseSync {
+function getSharedDatabase(
+  dbPath: string,
+  busyTimeoutMs = DEFAULT_BUSY_TIMEOUT_MS
+): DatabaseSync {
   if (!sharedDatabase) {
     const resolvedPath = path.resolve(process.cwd(), dbPath)
     fs.mkdirSync(path.dirname(resolvedPath), { recursive: true })
     const database = new DatabaseSync(resolvedPath)
     try {
+      const timeout = Math.max(0, Math.floor(busyTimeoutMs))
       database.exec(`
-        PRAGMA busy_timeout = 5000;
+        PRAGMA busy_timeout = ${timeout};
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = NORMAL;
         PRAGMA temp_store = MEMORY;
@@ -88,9 +125,14 @@ export default abstract class BaseCacheManager<T = unknown> {
   protected readonly maxHotEntries: number
   protected readonly version: number
   protected readonly diskCacheEnabled: boolean
+  private readonly criticalWrites: boolean
+  private readonly busyTimeoutMs: number
 
   protected cache: Map<string, BaseCacheEntry<T>>
   private cleanupInterval: NodeJS.Timeout | null
+  private pendingWrites: Map<string, PendingWrite>
+  private retryTimer: NodeJS.Timeout | null = null
+  private retryAttempt = 0
 
   protected lastLoadedAt: number | null
   protected lastSavedAt: number | null
@@ -105,7 +147,11 @@ export default abstract class BaseCacheManager<T = unknown> {
   private stmtRecent: StatementSync | null = null
   private stmtCount: StatementSync | null = null
   private stmtDataVersion: StatementSync | null = null
+  private stmtChangeBounds: StatementSync | null = null
+  private stmtChangesSince: StatementSync | null = null
+  private stmtPruneChanges: StatementSync | null = null
   private observedDataVersion: number | undefined
+  private observedChangeSeq = 0
 
   constructor(options: BaseCacheOptions) {
     this.cacheName = options.name
@@ -118,10 +164,13 @@ export default abstract class BaseCacheManager<T = unknown> {
     this.maxHotEntries = options.maxHotEntries ?? DEFAULT_MAX_HOT_ENTRIES
     this.version = options.version ?? 1
     this.diskCacheEnabled = options.diskCacheEnabled ?? true
+    this.criticalWrites = options.criticalWrites ?? false
+    this.busyTimeoutMs = options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS
 
     this.key = this._deriveFastKey(this.passwordHashKey)
     this.legacyKey = null
     this.cache = new Map()
+    this.pendingWrites = new Map()
 
     this.lastLoadedAt = null
     this.lastSavedAt = null
@@ -139,7 +188,7 @@ export default abstract class BaseCacheManager<T = unknown> {
 
   private _initDatabase(): void {
     try {
-      this.db = getSharedDatabase(DEFAULT_DATABASE_PATH)
+      this.db = getSharedDatabase(DEFAULT_DATABASE_PATH, this.busyTimeoutMs)
       this.db.exec(`
         CREATE TABLE IF NOT EXISTS ${this.tableName} (
           key TEXT PRIMARY KEY,
@@ -153,6 +202,24 @@ export default abstract class BaseCacheManager<T = unknown> {
         CREATE TABLE IF NOT EXISTS cache_legacy_migrations (
           migration_key TEXT PRIMARY KEY
         );
+        CREATE TABLE IF NOT EXISTS cache_changes (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT,
+          table_name TEXT NOT NULL,
+          key TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_cache_changes_table_seq ON cache_changes(table_name, seq);
+        CREATE TRIGGER IF NOT EXISTS trg_${this.tableName}_ai AFTER INSERT ON ${this.tableName}
+        BEGIN
+          INSERT INTO cache_changes(table_name, key) VALUES ('${this.tableName}', NEW.key);
+        END;
+        CREATE TRIGGER IF NOT EXISTS trg_${this.tableName}_au AFTER UPDATE ON ${this.tableName}
+        BEGIN
+          INSERT INTO cache_changes(table_name, key) VALUES ('${this.tableName}', NEW.key);
+        END;
+        CREATE TRIGGER IF NOT EXISTS trg_${this.tableName}_ad AFTER DELETE ON ${this.tableName}
+        BEGIN
+          INSERT INTO cache_changes(table_name, key) VALUES ('${this.tableName}', OLD.key);
+        END;
       `)
 
       this.stmtGet = this.db.prepare(
@@ -179,6 +246,26 @@ export default abstract class BaseCacheManager<T = unknown> {
         `SELECT COUNT(*) as count FROM ${this.tableName}`
       )
       this.stmtDataVersion = this.db.prepare('PRAGMA data_version')
+      this.stmtChangeBounds = this.db.prepare(
+        'SELECT MIN(seq) AS min_seq, MAX(seq) AS max_seq FROM cache_changes'
+      )
+      this.stmtChangesSince = this.db.prepare(
+        `SELECT seq, key FROM cache_changes WHERE table_name = ? AND seq > ? ORDER BY seq ASC LIMIT ${MAX_CHANGE_EVENTS_PER_SYNC + 1}`
+      )
+      this.stmtPruneChanges = this.db.prepare(
+        `DELETE FROM cache_changes WHERE seq < (SELECT COALESCE(MAX(seq), 0) - ${MAX_STORED_CHANGE_EVENTS} FROM cache_changes)`
+      )
+
+      const bounds = this.stmtChangeBounds.get() as
+        | { min_seq: number | null; max_seq: number | null }
+        | undefined
+      this.observedChangeSeq =
+        typeof bounds?.max_seq === 'number' ? bounds.max_seq : 0
+
+      const ver = this.stmtDataVersion.get() as
+        | { data_version: number }
+        | undefined
+      this.observedDataVersion = ver?.data_version
     } catch (error) {
       logger(
         'error',
@@ -304,6 +391,7 @@ export default abstract class BaseCacheManager<T = unknown> {
   }
 
   async forceSave(): Promise<void> {
+    this._flushPendingWrites()
     this._purgeExpired()
     this._enforceMaxEntries()
     this.lastSavedAt = Date.now()
@@ -311,6 +399,7 @@ export default abstract class BaseCacheManager<T = unknown> {
 
   clear(): void {
     this.cache.clear()
+    this.pendingWrites.clear()
     if (this.stmtClear) {
       try {
         this.stmtClear.run()
@@ -330,6 +419,11 @@ export default abstract class BaseCacheManager<T = unknown> {
       clearInterval(this.cleanupInterval)
       this.cleanupInterval = null
     }
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
+    }
+    this._flushPendingWrites()
     this.cache.clear()
   }
 
@@ -339,11 +433,49 @@ export default abstract class BaseCacheManager<T = unknown> {
       const row = this.stmtDataVersion.get() as
         | { data_version: number }
         | undefined
-      if (row && row.data_version !== this.observedDataVersion) {
-        this.observedDataVersion = row.data_version
+      if (!row || row.data_version === this.observedDataVersion) return
+      this.observedDataVersion = row.data_version
+
+      if (!this.stmtChangeBounds || !this.stmtChangesSince) {
         this.cache.clear()
+        return
       }
-    } catch {
+
+      const bounds = this.stmtChangeBounds.get() as
+        | { min_seq: number | null; max_seq: number | null }
+        | undefined
+      const maxSeq = typeof bounds?.max_seq === 'number' ? bounds.max_seq : 0
+      const minSeq = typeof bounds?.min_seq === 'number' ? bounds.min_seq : null
+
+      if (maxSeq <= this.observedChangeSeq) return
+
+      if (minSeq !== null && minSeq > this.observedChangeSeq + 1) {
+        this.cache.clear()
+        this.observedChangeSeq = maxSeq
+        return
+      }
+
+      const changes = this.stmtChangesSince.all(
+        this.tableName,
+        this.observedChangeSeq
+      ) as Array<{ seq: number; key: string | null }>
+
+      if (changes.length > MAX_CHANGE_EVENTS_PER_SYNC) {
+        this.cache.clear()
+        this.observedChangeSeq = maxSeq
+        return
+      }
+
+      for (const change of changes) {
+        if (change.key === null) {
+          this.cache.clear()
+          break
+        }
+        this.cache.delete(change.key)
+      }
+      this.observedChangeSeq = maxSeq
+    } catch (error) {
+      if (isSqliteBusyError(error)) return
       this.cache.clear()
     }
   }
@@ -404,8 +536,10 @@ export default abstract class BaseCacheManager<T = unknown> {
     if (!db || !this._canUpdateSharedEntries)
       throw new Error('Shared cache storage is unavailable')
 
-    db.exec('BEGIN IMMEDIATE')
+    let inTransaction = false
     try {
+      db.exec('BEGIN IMMEDIATE')
+      inTransaction = true
       const now = Date.now()
       const row = this._readDiskRow(key)
       const current =
@@ -426,16 +560,37 @@ export default abstract class BaseCacheManager<T = unknown> {
         )
       }
       db.exec('COMMIT')
+      inTransaction = false
       this.cache.delete(key)
       return result
     } catch (error) {
-      db.exec('ROLLBACK')
+      if (inTransaction) {
+        try {
+          db.exec('ROLLBACK')
+        } catch {}
+      }
       throw error
     }
   }
 
   private _readDiskRow(key: string): StoredCacheRow | undefined {
     return this.stmtGet?.get(key) as StoredCacheRow | undefined
+  }
+
+  private _advanceOwnChangeCursor(): void {
+    if (!this.stmtDataVersion || !this.stmtChangeBounds) return
+    try {
+      const ver = this.stmtDataVersion.get() as
+        | { data_version: number }
+        | undefined
+      if (!ver || ver.data_version !== this.observedDataVersion) return
+      const bounds = this.stmtChangeBounds.get() as
+        | { min_seq: number | null; max_seq: number | null }
+        | undefined
+      if (typeof bounds?.max_seq === 'number') {
+        this.observedChangeSeq = bounds.max_seq
+      }
+    } catch {}
   }
 
   private _writeDiskRow(
@@ -452,6 +607,7 @@ export default abstract class BaseCacheManager<T = unknown> {
       updatedAt,
       expiresAt
     )
+    this._advanceOwnChangeCursor()
     return typeof row?.created_at === 'number' ? row.created_at : undefined
   }
 
@@ -471,21 +627,42 @@ export default abstract class BaseCacheManager<T = unknown> {
     this._insertHotCache(key, entry)
 
     if (this.stmtSet) {
+      const serialized = JSON.stringify(value)
       try {
         entry.createdAt =
           this._writeDiskRow(
             key,
-            JSON.stringify(value),
+            serialized,
             entry.createdAt,
             entry.updatedAt,
             entry.expiresAt
           ) ?? entry.createdAt
+        this.pendingWrites.delete(key)
       } catch (error) {
-        logger(
-          'error',
-          this.cacheName,
-          `SQLite set failed: ${getErrorMessage(error)}`
-        )
+        if (isSqliteBusyError(error)) {
+          if (this.criticalWrites) {
+            this._enqueuePendingWrite(key, {
+              op: 'set',
+              serialized,
+              createdAt: entry.createdAt,
+              updatedAt: entry.updatedAt,
+              expiresAt: entry.expiresAt,
+              entry: entry as BaseCacheEntry<unknown>
+            })
+          } else {
+            logger(
+              'debug',
+              this.cacheName,
+              `SQLite busy on set for "${key}", kept in RAM only`
+            )
+          }
+        } else {
+          logger(
+            'error',
+            this.cacheName,
+            `SQLite set failed: ${getErrorMessage(error)}`
+          )
+        }
       }
     }
     this.save()
@@ -498,18 +675,102 @@ export default abstract class BaseCacheManager<T = unknown> {
     if (this.stmtDelete) {
       try {
         const info = this.stmtDelete.run(key)
+        this._advanceOwnChangeCursor()
         inDb = Number(info.changes) > 0
+        this.pendingWrites.delete(key)
       } catch (error) {
-        logger(
-          'error',
-          this.cacheName,
-          `SQLite delete failed: ${getErrorMessage(error)}`
-        )
+        if (isSqliteBusyError(error)) {
+          if (this.criticalWrites) {
+            this._enqueuePendingWrite(key, { op: 'delete' })
+          } else {
+            logger(
+              'debug',
+              this.cacheName,
+              `SQLite busy on delete for "${key}"`
+            )
+          }
+        } else {
+          logger(
+            'error',
+            this.cacheName,
+            `SQLite delete failed: ${getErrorMessage(error)}`
+          )
+        }
       }
     }
 
     if (inHot || inDb) this.save()
     return inHot || inDb
+  }
+
+  private _enqueuePendingWrite(key: string, write: PendingWrite): void {
+    this.pendingWrites.set(key, write)
+    this._scheduleWriteRetry()
+  }
+
+  private _scheduleWriteRetry(): void {
+    if (this.retryTimer || this.pendingWrites.size === 0) return
+    const delay =
+      WRITE_RETRY_DELAYS_MS[
+        Math.min(this.retryAttempt, WRITE_RETRY_DELAYS_MS.length - 1)
+      ] ?? 400
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null
+      this._flushPendingWrites()
+    }, delay)
+    this.retryTimer.unref?.()
+  }
+
+  private _flushPendingWrites(): void {
+    if (this.pendingWrites.size === 0) {
+      this.retryAttempt = 0
+      return
+    }
+
+    for (const [key, write] of this.pendingWrites.entries()) {
+      try {
+        if (write.op === 'set' && this.stmtSet) {
+          const createdAt = this._writeDiskRow(
+            key,
+            write.serialized,
+            write.createdAt,
+            write.updatedAt,
+            write.expiresAt
+          )
+          if (createdAt !== undefined) write.entry.createdAt = createdAt
+        } else if (write.op === 'delete' && this.stmtDelete) {
+          this.stmtDelete.run(key)
+          this._advanceOwnChangeCursor()
+        }
+        this.pendingWrites.delete(key)
+      } catch (error) {
+        if (isSqliteBusyError(error)) {
+          this.retryAttempt++
+          if (this.retryAttempt < WRITE_RETRY_DELAYS_MS.length) {
+            this._scheduleWriteRetry()
+          } else {
+            logger(
+              'warn',
+              this.cacheName,
+              `Dropping ${this.pendingWrites.size} pending SQLite write(s) after max retries`
+            )
+            this.pendingWrites.clear()
+            this.retryAttempt = 0
+          }
+          return
+        }
+        logger(
+          'error',
+          this.cacheName,
+          `Pending SQLite write failed for "${key}": ${getErrorMessage(error)}`
+        )
+        this.pendingWrites.delete(key)
+      }
+    }
+
+    if (this.pendingWrites.size === 0) {
+      this.retryAttempt = 0
+    }
   }
 
   private _insertHotCache(key: string, entry: BaseCacheEntry<T>): void {
@@ -537,11 +798,33 @@ export default abstract class BaseCacheManager<T = unknown> {
         const info = this.stmtPurgeExpired.run(now)
         expiredCount += Number(info.changes)
       } catch (error) {
-        logger(
-          'error',
-          this.cacheName,
-          `Purge expired failed: ${getErrorMessage(error)}`
-        )
+        if (isSqliteBusyError(error)) {
+          logger(
+            'debug',
+            this.cacheName,
+            'SQLite busy during purgeExpired, skipping'
+          )
+        } else {
+          logger(
+            'error',
+            this.cacheName,
+            `Purge expired failed: ${getErrorMessage(error)}`
+          )
+        }
+      }
+    }
+
+    if (this.stmtPruneChanges) {
+      try {
+        this.stmtPruneChanges.run()
+      } catch (error) {
+        if (!isSqliteBusyError(error)) {
+          logger(
+            'debug',
+            this.cacheName,
+            `Prune cache_changes failed: ${getErrorMessage(error)}`
+          )
+        }
       }
     }
 

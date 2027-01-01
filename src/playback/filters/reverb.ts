@@ -11,6 +11,9 @@ const STEREO_SPREAD = 23
 const SCALE_DAMP = 0.4
 const SCALE_ROOM = 0.28
 const OFFSET_ROOM = 0.7
+const MAX_CUSTOM_DELAYS = 16
+const MIN_CUSTOM_DELAY_SEC = 0.001
+const MAX_CUSTOM_DELAY_SEC = 2.0
 
 /**
  * Comb filter component for Freeverb reverb.
@@ -146,22 +149,50 @@ export default class Reverb extends AnimatableFilter {
     const r = settings?.reverb || {}
     const isDisabled = (r as Record<string, unknown>)._disabled === true
 
-    const customDelays: number[] =
-      ((r as Record<string, unknown>).delays as number[]) || []
-    const customGains: number[] =
-      ((r as Record<string, unknown>).gains as number[]) || []
+    const rawCustomDelays = Array.isArray((r as Record<string, unknown>).delays)
+      ? ((r as Record<string, unknown>).delays as unknown[])
+      : []
+    const rawCustomGains = Array.isArray((r as Record<string, unknown>).gains)
+      ? ((r as Record<string, unknown>).gains as unknown[])
+      : []
 
-    if (customDelays.length > 0 && customGains.length > 0) {
+    const customDelays: number[] = []
+    const customGains: number[] = []
+    for (
+      let i = 0;
+      i < rawCustomDelays.length && customDelays.length < MAX_CUSTOM_DELAYS;
+      i++
+    ) {
+      const d = Number(rawCustomDelays[i])
+      if (!Number.isFinite(d) || d <= 0) continue
+      const clampedDelay = Math.max(
+        MIN_CUSTOM_DELAY_SEC,
+        Math.min(d, MAX_CUSTOM_DELAY_SEC)
+      )
+      const g = Number(rawCustomGains[i])
+      const clampedGain = Number.isFinite(g)
+        ? Math.max(0, Math.min(g, 0.95))
+        : 0.5
+      customDelays.push(clampedDelay)
+      customGains.push(clampedGain)
+    }
+
+    for (const comb of this.customCombsL) comb.destroy()
+    for (const comb of this.customCombsR) comb.destroy()
+    this.customCombsL = []
+    this.customCombsR = []
+
+    if (customDelays.length > 0 && rawCustomGains.length > 0) {
       this.isCustom = true
       this.customCombsL = customDelays.map((d, i) => {
         const comb = new CombFilter(Math.floor(d * SAMPLE_RATE))
-        comb.setFeedback(Math.min(customGains[i] ?? 0.5, 0.95))
+        comb.setFeedback(customGains[i] ?? 0.5)
         comb.setDamp(0.4)
         return comb
       })
       this.customCombsR = customDelays.map((d, i) => {
         const comb = new CombFilter(Math.floor((d + 0.0005) * SAMPLE_RATE))
-        comb.setFeedback(Math.min(customGains[i] ?? 0.5, 0.95))
+        comb.setFeedback(customGains[i] ?? 0.5)
         comb.setDamp(0.4)
         return comb
       })

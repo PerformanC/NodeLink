@@ -368,6 +368,14 @@ export class DASHHandler extends Transform {
         continue
       }
 
+      if (
+        /^(avc1|avc3|hev1|hvc1|vp8|vp9|vp09|av01)\b/i.test(codecs) &&
+        !/mp4a|opus|flac|vorbis|ac-3|ec-3/i.test(codecs)
+      ) {
+        repMatch = repRegex.exec(mpdContent)
+        continue
+      }
+
       const templateMatch = repBody.match(/<SegmentTemplate\b([^>]*)\/?>/)
       if (!templateMatch) {
         repMatch = repRegex.exec(mpdContent)
