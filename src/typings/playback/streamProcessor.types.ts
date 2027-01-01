@@ -257,12 +257,16 @@ export interface SymphoniaDecoderLike {
  * Contract for a FAAD2-based AAC decoder implementation.
  */
 export interface FAAD2DecoderLike {
-  /** Promise that resolves when the WASM module is ready. */
+  /** Promise that resolves when the native decoder is ready. */
   ready: Promise<void>
   /** Configures the decoder for a specific frame type. */
   configure(frame: Buffer, autoDetect?: boolean): Promise<void>
   /** Decodes a single AAC frame. */
   decode(frame: Buffer): AACDecodeResult | null
+  /** Decodes a single AAC frame asynchronously on the native thread pool. */
+  decodeAsync(frame: Buffer): Promise<AACDecodeResult | null>
+  /** Decodes a batch of AAC frames asynchronously in FIFO order. */
+  decodeAsync(frames: Buffer[]): Promise<Array<AACDecodeResult | null>>
   /** Releases native resources (FAAD2 node binding version). */
   free?(): void
   /** Releases resources (Common across implementations). */

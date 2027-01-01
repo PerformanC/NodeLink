@@ -1,7 +1,7 @@
 /** biome-ignore-all assist/source/organizeImports: <no-op> */
 import { createRequire } from 'node:module';
 import { PassThrough, Readable, Transform, pipeline } from 'node:stream';
-import FAAD2NodeDecoder from '@ecliptia/faad2-wasm/faad2_node_decoder.js';
+import FAAD2NodeDecoder from '@ecliptia/faad2-native';
 import { normalizeFormat, SupportedFormats } from '../../constants.js';
 import { http1makeRequest, logger } from '../../utils.js';
 import FlvDemuxer from '../demuxers/Flv.js';
@@ -1402,10 +1402,14 @@ class AACDecoderStream extends Transform {
         try {
             const ringBuffer = this.ringBuffer;
             if (!ringBuffer) {
-                this._decodeFrame(decoder, chunk);
+                const result = await decoder.decodeAsync(chunk);
+                if (this.decoder !== decoder || this.destroyed)
+                    return callback();
+                this._pushDecoded(result);
                 return callback();
             }
             ringBuffer.write(chunk);
+            const frames = [];
             while (ringBuffer.length > 7) {
                 const frameInfo = this._findADTSFrame(ringBuffer);
                 if (!frameInfo)
@@ -1419,12 +1423,20 @@ class AACDecoderStream extends Transform {
                     finally {
                         this.configuring = null;
                     }
-                    if (this.decoder !== decoder)
+                    if (this.decoder !== decoder || this.destroyed)
                         return callback();
                     this.isConfigured = true;
                 }
-                this._decodeFrame(decoder, adtsFrame);
+                frames.push(Buffer.from(adtsFrame));
                 ringBuffer.skip(frameInfo.end);
+            }
+            if (frames.length > 0) {
+                const results = await decoder.decodeAsync(frames);
+                if (this.decoder !== decoder || this.destroyed)
+                    return callback();
+                for (const result of results) {
+                    this._pushDecoded(result);
+                }
             }
             callback();
         }
@@ -1432,14 +1444,7 @@ class AACDecoderStream extends Transform {
             callback(this.destroyed ? undefined : err);
         }
     }
-    _decodeFrame(decoder, frame) {
-        let result;
-        try {
-            result = decoder.decode(frame);
-        }
-        catch {
-            return;
-        }
+    _pushDecoded(result) {
         if (!result?.pcm?.length)
             return;
         const { pcm, sampleRate, channels } = result;

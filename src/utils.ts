@@ -2632,7 +2632,7 @@ async function checkDependencyUpdates(
     '@performanc/pwsl-server',
     '@toddynnn/symphonia-decoder',
     '@toddynnn/voice-opus',
-    '@ecliptia/faad2-wasm',
+    '@ecliptia/faad2-native',
     '@ecliptia/seekable-stream'
   ]
 

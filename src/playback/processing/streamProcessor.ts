@@ -8,7 +8,7 @@ import {
   type TransformCallback,
   type TransformOptions
 } from 'node:stream'
-import FAAD2NodeDecoder from '@ecliptia/faad2-wasm/faad2_node_decoder.js'
+import FAAD2NodeDecoder from '@ecliptia/faad2-native'
 import type { VoiceAudioStream } from '@performanc/voice'
 import type SymphoniaModule from '@toddynnn/symphonia-decoder'
 import { normalizeFormat, SupportedFormats } from '../../constants.ts'
@@ -1872,11 +1872,14 @@ class AACDecoderStream extends Transform {
     try {
       const ringBuffer = this.ringBuffer
       if (!ringBuffer) {
-        this._decodeFrame(decoder, chunk)
+        const result = await decoder.decodeAsync(chunk)
+        if (this.decoder !== decoder || this.destroyed) return callback()
+        this._pushDecoded(result)
         return callback()
       }
       ringBuffer.write(chunk)
 
+      const frames: Buffer[] = []
       while (ringBuffer.length > 7) {
         const frameInfo = this._findADTSFrame(ringBuffer)
         if (!frameInfo) break
@@ -1890,12 +1893,20 @@ class AACDecoderStream extends Transform {
           } finally {
             this.configuring = null
           }
-          if (this.decoder !== decoder) return callback()
+          if (this.decoder !== decoder || this.destroyed) return callback()
           this.isConfigured = true
         }
 
-        this._decodeFrame(decoder, adtsFrame)
+        frames.push(Buffer.from(adtsFrame))
         ringBuffer.skip(frameInfo.end)
+      }
+
+      if (frames.length > 0) {
+        const results = await decoder.decodeAsync(frames)
+        if (this.decoder !== decoder || this.destroyed) return callback()
+        for (const result of results) {
+          this._pushDecoded(result)
+        }
       }
 
       callback()
@@ -1904,13 +1915,7 @@ class AACDecoderStream extends Transform {
     }
   }
 
-  private _decodeFrame(decoder: FAAD2DecoderLike, frame: Buffer): void {
-    let result: ReturnType<FAAD2DecoderLike['decode']>
-    try {
-      result = decoder.decode(frame)
-    } catch {
-      return
-    }
+  private _pushDecoded(result: ReturnType<FAAD2DecoderLike['decode']>): void {
     if (!result?.pcm?.length) return
     const { pcm, sampleRate, channels } = result
     if (this.pcmConverter?.rate !== sampleRate) {

@@ -352,7 +352,7 @@ After demuxing, the encoded audio packets are sent to the decoder that handles t
 | Audio codec / format | Decoder used |
 |---|---|
 | Opus | `@toddynnn/voice-opus` |
-| AAC | `@ecliptia/faad2-wasm` (FAAD2 compiled to WebAssembly) |
+| AAC | `@ecliptia/faad2-native` (native N-API FAAD2 addon) |
 | MP3, FLAC, Ogg Vorbis, WAV/PCM and ALAC | `@toddynnn/symphonia-decoder` |
 
 These are the implementations present in the codebase. The list is not a claim that every possible profile, malformed file or provider stream has been tested.
@@ -433,7 +433,7 @@ NodeLink uses a small set of focused packages for voice transport, decoding, res
 
 - [`@performanc/pwsl-server`](https://github.com/PerformanC/internals/tree/PWSL-server) — PerformanC's WebSocket server layer. **Maintained by PerformanC.**
 - [`@performanc/voice`](https://github.com/PerformanC/voice) — Discord voice connections and voice packet transport. **Maintained by PerformanC.**
-- [`@ecliptia/faad2-wasm`](https://www.npmjs.com/package/@ecliptia/faad2-wasm) — AAC decoding through the FAAD2 WebAssembly build. **Published under the Ecliptia scope.**
+- [`@ecliptia/faad2-native`](https://www.npmjs.com/package/@ecliptia/faad2-native) — AAC decoding through the native N-API FAAD2 addon. **Published under the Ecliptia scope.**
 - [`@ecliptia/seekable-stream`](https://github.com/1Lucas1apk/seekable-stream) — seekable HTTP streams and byte-range handling. **Ecliptia package; source maintained in the 1Lucas1apk repository.**
 - [`@toddynnn/symphonia-decoder`](https://github.com/ToddyTheNoobDud/symphonia-decoder) — audio decoding for formats handled by the Symphonia-based module. [npm package](https://www.npmjs.com/package/@toddynnn/symphonia-decoder). **Maintained by Toddy.**
 - [`@toddynnn/voice-opus`](https://www.npmjs.com/package/@toddynnn/voice-opus) — Opus encoding and decoding used by the audio path. **Published under the `@toddynnn` npm scope.**

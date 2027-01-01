@@ -51,12 +51,3 @@ declare module '@ecliptia/seekable-stream' {
     customRequestFn?: SeekCustomRequestFn
   ): Promise<SeekResult>
 }
-
-declare module '@ecliptia/faad2-wasm/faad2_node_decoder.js' {
-  /**
-   * AAC decoder class provided by the FAAD2 WebAssembly build.
-   */
-  export default class FAAD2NodeDecoder {
-    constructor()
-  }
-}

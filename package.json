@@ -17,7 +17,7 @@
     "node": ">=22.22.2"
   },
   "dependencies": {
-    "@ecliptia/faad2-wasm": "2.11.2-ecliptia.4",
+    "@ecliptia/faad2-native": "^1.0.0",
     "@ecliptia/seekable-stream": "github:1Lucas1apk/seekable-stream",
     "@performanc/pwsl-server": "github:performanc/internals#PWSL-server",
     "@performanc/voice": "github:PerformanC/voice",
