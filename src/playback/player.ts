@@ -3224,13 +3224,18 @@ export class Player {
     if (!this._isVoiceReady()) {
       this._ensureVoiceConnection()
 
-      try {
-        await this.waitEvent(
-          'stateChange',
-          (s: VoiceConnectionState) =>
-            s.status === 'connected' && !!this.connection?.udpInfo?.secretKey
-        )
-      } catch {}
+      /* INFO: Only wait when a voice state was actually provided. Without one,
+         _ensureVoiceConnection is a no-op and no stateChange can ever fire,
+         which used to block the seek for the full event timeout. */
+      if (this.voice.sessionId || this.voice.token || this.voice.endpoint) {
+        try {
+          await this.waitEvent(
+            'stateChange',
+            (s: VoiceConnectionState) =>
+              s.status === 'connected' && !!this.connection?.udpInfo?.secretKey
+          )
+        } catch {}
+      }
     }
 
     if (isStale()) return false
