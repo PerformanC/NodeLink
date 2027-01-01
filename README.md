@@ -55,45 +55,44 @@
 
 ## Will my client work with NodeLink?
 
-Your application connects directly to NodeLink through its HTTP API or WebSocket gateway. The standard player and session flow is compatible with the Lavalink v4 protocol, so existing clients can connect when they implement the expected requests, events and payloads. NodeLink also has its own additional capabilities, which need client-side support.
+Your application connects directly to NodeLink through its HTTP API or WebSocket gateway. Clients can connect when they implement the standard v4 session and player requests, events and payloads. NodeLink also has its own additional capabilities, which need client-side support.
 
-The matrix below keeps the structure and notes from the previous README. Its `v3 supported?`, `NodeLink Features?` and `NodeLink major version` columns are historical project notes, not a fresh compatibility test against the current NodeLink build. They should not be read as confirmation of current v4 support.
+The table below tracks known clients against the current NodeLink protocol. `v3 supported?` reflects whether the client supports NodeLink v3 and has an active repository; `NodeLink Features?` marks clients that support the core NodeLink extensions listed in [Minimum Client Requirements](https://nodelink.js.org/docs/minimum-client-requirements).
 
 | Client | Platform | v3 supported? | NodeLink Features? | NodeLink major version | Notes |
 | ------------------------------------------------------------------- | ------------ | ------------- | ------------------ | ---------------------- | ----- |
-| [Lavalink-Client](https://github.com/lavalink-devs/Lavalink-Client) | JVM | unknown | No | v1 and v2 | |
-| [Lavalink.kt](https://github.com/DRSchlaubi/Lavalink.kt) | Kotlin | unknown | No | v1 | |
-| [DisGoLink](https://github.com/disgoorg/disgolink) | Go | unknown | No | v1 and v2 | |
+| [Lavalink-Client](https://github.com/lavalink-devs/Lavalink-Client) | JVM | Yes | No | v1, v2, v3 | Probably will never support NodeLink features |
+| [Lavalink.kt](https://github.com/kordlib/Lavalink.kt) | Kotlin | Yes | No | v1, v3 | |
+| [DisGoLink](https://github.com/disgoorg/disgolink) | Go | Yes | No | v1, v2, v3 | |
 | [Lavalink.py](https://github.com/devoxin/lavalink.py) | Python | Yes | No | v1, v2, v3 | |
 | [Lavaplay.py](https://github.com/HazemMeqdad/lavaplay.py) | Python | Yes | No | v3 | |
 | [Mafic](https://github.com/ooliver1/mafic) | Python | No | No | v1 and v2 | |
 | [Wavelink](https://github.com/PythonistaGuild/Wavelink) | Python | Yes | No | v1, v2, v3 | |
 | [Sonolink](https://github.com/sonolink/sonolink) | Python | Yes | No | v3 | |
-| [Pomice](https://github.com/cloudwithax/pomice) | Python | unknown | No | v1 and v2 | |
+| [Pomice](https://github.com/cloudwithax/pomice) | Python | Yes | No | v1, v2, v3 | |
 | [lava-lyra](https://github.com/ParrotXray/lava-lyra) | Python | Yes | Yes | v3 | |
-| [Hikari-ongaku](https://github.com/MPlatypus/hikari-ongaku) | Python | unknown | No | v1 and v2 | |
+| [Hikari-ongaku](https://github.com/hikari-ongaku/ongaku) | Python | Yes | No | v1, v2, v3 | |
 | [Moonlink.js](https://github.com/1Lucas1apk/moonlink.js) | TypeScript | Yes | Yes | v1, v2, v3 | |
 | [Magmastream](https://github.com/Blackfort-Hosting/magmastream) | TypeScript | Yes | Yes | v1 and v3 | |
 | [Lavacord](https://github.com/lavacord/Lavacord) | TypeScript | No | No | v1 and v2 | |
 | [Shoukaku](https://github.com/Deivu/Shoukaku) | TypeScript | Yes | No | v1, v2, v3 | |
 | [Hoshimi](https://github.com/Ganyu-Studios/Hoshimi) | TypeScript | Yes | No | v1, v2, v3 | ;P |
 | [Lavalink-Client](https://github.com/tomato6966/Lavalink-Client) | TypeScript | Yes | Yes | v1, v3 | |
-| [Rainlink](https://github.com/RainyXeon/Rainlink) | TypeScript | unknown | No | v1 and v2 | |
-| [Poru](https://github.com/parasop/Poru) | TypeScript | unknown | No | v1 and v2 | |
-| [Blue.ts](https://github.com/ftrapture/blue.ts) | TypeScript | unknown | No | v1 and v2 | |
+| [Rainlink](https://github.com/DeepLunaria/Rainlink) | TypeScript | Yes | No | v1, v2, v3 | |
+| [Poru](https://github.com/parasop/Poru) | TypeScript | Yes | No | v1, v2, v3 | |
 | [FastLink](https://github.com/PerformanC/FastLink) | Node.js | Yes | No | v1, v2, v3 | |
 | [Riffy](https://github.com/riffy-team/riffy) | Node.js | Yes | No | v1, v2, v3 | |
-| [TsumiLink](https://github.com/Fyphen1223/TsumiLink) | Node.js | unknown | No | v1 and v2 | |
+| [TsumiLink](https://github.com/Fyphen1223/TsumiLink) | Node.js | Yes | No | v1, v2, v3 | |
 | [AquaLink](https://github.com/ToddyTheNoobDud/AquaLink) | JavaScript | Yes | Yes | v1, v2, v3 | |
-| [DisCatSharp](https://github.com/Aiko-IT-Systems/DisCatSharp) | .NET | unknown | No | v1 and v2 | |
-| [Lavalink4NET](https://github.com/angelobreuer/Lavalink4NET) | .NET | unknown | No | v1 and v2 | |
-| [Nomia](https://github.com/DHCPCD9/Nomia) | .NET | unknown | No | v1 and v2 | |
-| [CogLink](https://github.com/PerformanC/Coglink) | C | unknown | No | v1 and v2 | |
-| [Lavalink-rs](https://gitlab.com/vicky5124/lavalink-rs) | Rust, Python | unknown | No | v1 and v2 | |
-| [nyxx_lavalink](https://github.com/nyxx-discord/nyxx_lavalink) | Dart | unknown | No | v1 | |
+| [DisCatSharp](https://github.com/Aiko-IT-Systems/DisCatSharp) | .NET | Yes | No | v1, v2, v3 | |
+| [Lavalink4NET](https://github.com/lavalink4net/Lavalink4NET) | .NET | Yes | No | v1, v2, v3 | |
+| [Nomia](https://github.com/DHCPCD9/Nomia) | .NET | No | No | v1 and v2 | Last updated 2024-02 |
+| [CogLink](https://github.com/PerformanC/CogLink) | C | Yes | No | v1, v2, v3 | |
+| [Lavalink-rs](https://gitlab.com/vicky5124/lavalink-rs) | Rust, Python | Yes | No | v1, v2, v3 | |
+| [nyxx_lavalink](https://github.com/nyxx-discord/nyxx_lavalink) | Dart | Yes | No | v1, v3 | No license file in repo |
 | [Lavalink.lua](https://github.com/filispeen/lavalink.lua) | Lua | Yes | Yes | v1, v2, v3 | Mambo |
 
-> The legacy columns above have not been revalidated against the current NodeLink build. For the requirements a client must implement to use NodeLink-specific capabilities, see [Minimum Client Requirements](https://nodelink.js.org/docs/minimum-client-requirements).
+> Entries are reviewed periodically against our technical, originality, licensing, and maintenance criteria in [Minimum Client Requirements](https://nodelink.js.org/docs/minimum-client-requirements). If you want to add or update a client, make sure it meets those guidelines before opening a PR.
 
 ## What can it do?
 
