@@ -1262,6 +1262,7 @@ class BaseAudioResource {
 }
 
 class SymphoniaDecoderStream extends Transform {
+  private inputChanged = false
   private decoder: SymphoniaDecoderLike | null
   private readonly codecRegistryHint: string | null
   private flushCallback: TransformCallback | null
@@ -1331,6 +1332,7 @@ class SymphoniaDecoderStream extends Transform {
 
     try {
       this.decoder.push(chunk)
+      this.inputChanged = true
       if (!this.decoder.isProbed) {
         this.decoder.initialize(this.codecRegistryHint)
       }
@@ -1362,18 +1364,18 @@ class SymphoniaDecoderStream extends Transform {
     if (delayMs > 0) {
       this._timeoutId = setTimeout(() => {
         this._timeoutId = null
-        this._decodeLoop()
+        void this._decodeLoop()
       }, delayMs)
       return
     }
 
     this._immediateId = setImmediate(() => {
       this._immediateId = null
-      this._decodeLoop()
+      void this._decodeLoop()
     })
   }
 
-  _decodeLoop(): void {
+  async _decodeLoop(): Promise<void> {
     if (this._isDecoding || !this._isDecoderValid()) return
 
     if (!this.decoder?.isProbed) {
@@ -1403,9 +1405,17 @@ class SymphoniaDecoderStream extends Transform {
         this._isDecoderValid() &&
         this.readableLength < this.readableHighWaterMark
       ) {
-        const result = this.decoder?.decode()
+        const decoder = this.decoder
+        if (!decoder) return
+        this.inputChanged = false
+        const result = decoder.decodeAsync
+          ? await decoder.decodeAsync()
+          : decoder.decode()
+        if (!this._isDecoderValid()) return
         if (!result) {
-          if (this.inputClosed) this._finishDecode()
+          /* INFO: Input or EOF may have arrived after the worker stopped reading. */
+          if (this.inputChanged) this._scheduleDecode()
+          else if (this.inputClosed) this._finishDecode()
           return
         }
 
@@ -1419,7 +1429,7 @@ class SymphoniaDecoderStream extends Transform {
 
       this._scheduleDecode()
     } catch (err) {
-      this._failDecode(err)
+      if (this._isDecoderValid()) this._failDecode(err)
     } finally {
       this._isDecoding = false
       if (
@@ -1469,6 +1479,7 @@ class SymphoniaDecoderStream extends Transform {
 
     try {
       this.decoder.closeInput()
+      this.inputChanged = true
       this.inputClosed = true
       this.flushCallback = callback
 
@@ -1481,7 +1492,7 @@ class SymphoniaDecoderStream extends Transform {
         throw new Error('Symphonia init failed: not enough input data')
       }
 
-      this._decodeLoop()
+      void this._decodeLoop()
     } catch (err) {
       this.flushCallback = null
       this._cleanup()

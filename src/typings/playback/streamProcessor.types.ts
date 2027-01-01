@@ -243,6 +243,8 @@ export interface SymphoniaDecoderLike {
   initialize(codecRegistryHint?: string | null): boolean
   /** Decodes the next available frame. */
   decode(): DecodeResult | null
+  /** Available on native builds with background batch decoding. */
+  decodeAsync?(): Promise<DecodeResult | null>
   /** Closes the input handle. */
   closeInput(): void
   /** Flushes internal buffers. */
