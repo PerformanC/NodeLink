@@ -1894,21 +1894,29 @@ async function _internalHttp1Request(
 
   return new Promise((resolve, reject) => {
     let req: http.ClientRequest
+    let settled = false
+
+    const swallowReqError = () => {}
 
     const reqErrorHandler = (err: Error) => {
+      if (settled) return
+      settled = true
       cleanupReq()
       reject(err)
     }
     const reqTimeoutHandler = () => {
-      req.destroy(
-        new Error(`Request timed out after ${timeout}ms for ${urlString}`)
-      )
+      if (settled) return
+      settled = true
+      cleanupReq()
+      reject(new Error(`Request timed out after ${timeout}ms for ${urlString}`))
+      req.destroy()
     }
 
     const cleanupReq = () => {
       req.removeListener('error', reqErrorHandler)
       req.removeListener('timeout', reqTimeoutHandler)
       req.removeListener('close', cleanupReq)
+      if (req.listenerCount('error') === 0) req.on('error', swallowReqError)
     }
 
     req = lib.request(reqOptions, (res) => {
