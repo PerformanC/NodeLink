@@ -197,12 +197,18 @@ async function handler(
 
   logger('debug', 'Tracks', `Loading tracks with identifier: "${identifier}"`)
 
-  const target = parseIdentifier(
+  const runtime = nodelink as LoadTracksRuntime
+  let target = parseIdentifier(
     identifier,
     nodelink.options.search.defaultSource
   )
+  if (
+    target.kind === 'search' &&
+    runtime.sources?.matchesPattern?.(identifier)
+  ) {
+    target = { kind: 'url', url: identifier }
+  }
   const workerRequest = buildWorkerRequest(target)
-  const runtime = nodelink as LoadTracksRuntime
 
   try {
     const sourceWorkerManager = runtime.sourceWorkerManager

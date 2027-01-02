@@ -895,6 +895,21 @@ export default class SourcesManager implements SourceManagerLike {
    * @returns A promise resolving to a SourceResult.
    * @public
    */
+  /**
+   * Checks whether any registered source pattern matches the value.
+   *
+   * @param value - Identifier or URL to test.
+   * @returns True when at least one source claims the value.
+   * @public
+   */
+  public matchesPattern(value: string): boolean {
+    for (const entry of this.patternMap) {
+      entry.regex.lastIndex = 0
+      if (entry.regex.test(value)) return true
+    }
+    return false
+  }
+
   public async resolve(url: string): Promise<SourceResult> {
     const candidates = new Set<string>()
     for (const entry of this.patternMap) {

@@ -837,6 +837,7 @@ export interface WorkerNodeLink {
  * @public
  */
 export interface SourceManager {
+  matchesPattern?: (value: string) => boolean
   hasSource?: (name: string) => boolean
   withSourceLease?: <T>(name: string, operation: () => Promise<T>) => Promise<T>
   startSourceLifecycle?: () => void
