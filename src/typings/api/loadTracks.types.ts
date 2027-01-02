@@ -103,6 +103,11 @@ export interface ApiTrackWorkerManager {
  */
 export interface ApiTrackSources {
   /**
+   * Checks whether a registered source pattern claims the value.
+   */
+  matchesPattern?: (value: string) => boolean
+
+  /**
    * Resolves a track from a URL.
    */
   resolve: (url: string) => Promise<unknown>

@@ -2371,6 +2371,10 @@ async function processQueue(queueKey: string): Promise<void> {
         const { identifier } = (payload ?? {}) as { identifier: string }
         const re =
           /^(?:(?<url>(?:https?|ftts):\/\/\S+)|(?<source>(?![A-Za-z]:[\\/])[A-Za-z0-9]+):\s*(?<query>(?!\/\/).+)|(?<local>(?:\/|[A-Za-z]:\\|\\).+))$/is
+        if (nodelink.sources.matchesPattern?.(identifier)) {
+          result = await nodelink.sources.resolve(identifier)
+          break
+        }
         const match = re.exec(identifier)
         if (!match) throw new Error('Invalid identifier')
 
